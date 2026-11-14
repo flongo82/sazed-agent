@@ -6,7 +6,10 @@
 #   - same mounts as scripts/run.sh: configuration, secrets and models read-only; data/ and the
 #     MTProto session (when scripts/setup-mtproto.sh has created it) read-write;
 #   - after a failure it restarts in 30 seconds, except with exit code 2: another agent has taken
-#     this one's place on the Worker, and fighting back would split the messages.
+#     this one's place on the Worker, and fighting back would split the messages;
+#   - right after the computer starts it waits 10 seconds: Podman's first command creates its pause
+#     process, and if systemd reloads its units meanwhile (the desktop does it at login) the start
+#     fails ('protocol'). The pause process missing is the sign of a fresh start.
 # Logs: journalctl --user -u sazed-agent -f. After scripts/build.sh: systemctl --user restart sazed-agent.
 # Usage: scripts/install-service.sh            installs (or updates) the service and starts it
 #        scripts/install-service.sh --remove   stops the service and removes it
@@ -56,6 +59,7 @@ Exec=run
 StopTimeout=30
 
 [Service]
+ExecStartPre=/bin/sh -c '/usr/bin/pgrep -u %U -x catatonit >/dev/null || /bin/sleep 10'
 Restart=on-failure
 RestartPreventExitStatus=2
 RestartSec=30

@@ -165,6 +165,23 @@ class ClaudeTest(unittest.IsolatedAsyncioTestCase):
                          [("interpret", "claude-haiku-5-5"), ("interpret", "claude-sonnet-5-5"),
                           ("describe", "claude-sonnet-5-5"), ("describe", "claude-haiku-5-5")])
 
+    async def test_a_kind_out_of_the_list_is_no_kind_and_a_discarded_answer_still_counts(self):
+        self.fake.on("interpret", lambda m: interpretation(note="pasta", kind="ricetta", title="Pasta"))
+        meaning = await self.claude.interpret([], "pasta", [], "it")
+        self.assertEqual((meaning.note, meaning.description.kind, meaning.description.title), ("pasta", None, "Pasta"))
+        body = self.fake.of("interpret")[-1]["body"]
+        self.assertEqual((body["output_config"]["format"]["type"], "output_format" in body), ("json_schema", False))
+        self.fake.on("describe", lambda m: description("podcast", "Dune", works=[("Dune", [], "film")]))
+        got = await self.claude.describe(self.memory.get(self.link.id), Extract("Dune", None, "Dune", True), "it")
+        self.assertEqual((got.kind, got.works[0].kind), (None, "other"))
+        self.fake.on("interpret", lambda m: {"note": 3})
+        with self.assertLogs("sazed_agent.claude", "INFO") as logs:
+            await self.claude.interpret([], "x", [], "it")
+        self.assertEqual(logs.output, [
+            "INFO:sazed_agent.claude:Claude (interpretazione, claude-haiku-5-5): 100 token in ingresso, 20 in uscita",
+            "WARNING:sazed_agent.claude:interpretazione di claude-haiku-5-5 non utilizzabile: "
+            "ValidationError, string_type in note"])
+
     async def test_a_note_names_its_works_and_the_interpretation_says_to_look_them_up(self):
         [note] = [o.item for o in self.memory.save(42, 30, 1_790_000_000, [Draft("note", note="Ricordami Dune")])]
         works = [("Dune", ["Frank Herbert"], "book"), ("Dune", [], "other"), (" ", [], "book"),

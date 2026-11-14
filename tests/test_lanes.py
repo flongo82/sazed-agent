@@ -289,6 +289,19 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
         self.web.oembed("instagram", url, {"title": caption, "author_name": "chef"})
         return url
 
+    async def test_a_reel_without_a_preview_is_read_from_its_video_once(self):
+        url = "https://www.instagram.com/reel/C0ffee/"  # nessuna anteprima: Instagram non la dà
+        videos = FakeVideos("Transcript:\noggi la pasta e patate")
+        p = self.with_claude(reads=True, videos=videos)
+        self.claude.on("describe", lambda m: fake_claude.description("recipe", "Pasta e patate", useful=False))
+        with self.assertLogs("sazed_agent.lanes", "INFO") as logs:
+            await self.handle(update(1, url), processor=p)
+            await self.until(lambda: self.items()[0].extraction != "pending")
+        said = "\n".join(logs.output)
+        self.assertEqual(videos.urls, [url])  # una volta sola, anche se Claude non ne capisce abbastanza
+        self.assertIn("l'anteprima del reel non si legge, si chiede il video", said)
+        self.assertNotIn("la didascalia del reel basta", said)
+
     async def test_a_reel_whose_caption_says_enough_is_not_downloaded(self):
         url = self.reel("Pasta e patate\nIngredienti: pasta, patate, provola")
         videos = FakeVideos("Transcript:\noggi la pasta e patate")

@@ -29,10 +29,10 @@ import json
 import logging
 import time
 from dataclasses import asdict, dataclass, field, replace
-from typing import Literal
+from typing import Annotated, Literal
 
 import anthropic
-from pydantic import BaseModel
+from pydantic import BaseModel, BeforeValidator
 
 from .coppermind import FILES, SOURCES, parse_link, platform_label
 from .meaning import MeaningError
@@ -350,7 +350,7 @@ class Answer:
 
 class _Interpretation(BaseModel):
     note: str | None
-    note_kind: Literal[KINDS] | None
+    note_kind: Kind
     note_title: str | None
     note_topics: list[str]
     note_summary: str | None
@@ -364,14 +364,19 @@ class _Interpretation(BaseModel):
     note_names_works: bool
 
 
+# Un tipo fuori elenco non fa scartare tutta la risposta: diventa nessun tipo (per un'opera, "other").
+Kind = Annotated[Literal[KINDS] | None, BeforeValidator(lambda v: v if v in KINDS else None)]
+WorkKind = Annotated[Literal[WORK_KINDS], BeforeValidator(lambda v: v if v in WORK_KINDS else "other")]
+
+
 class _Work(BaseModel):
     title: str
     authors: list[str]
-    kind: Literal[WORK_KINDS]
+    kind: WorkKind
 
 
 class _Description(BaseModel):
-    kind: Literal[KINDS] | None
+    kind: Kind
     title: str | None
     topics: list[str]
     summary: str | None
@@ -480,19 +485,21 @@ class Claude:
                                                      "data": base64.b64encode(data).decode()}}
                          for kind, data in images), {"type": "text", "text": content}]
         client = self.client.with_options(timeout=timeout) if timeout else self.client
+        output = {"effort": "low", "format": {"type": "json_schema", "schema": anthropic.transform_schema(schema)}}
         for model in dict.fromkeys(models or (self.model,)):
             try:
-                response = await client.messages.parse(
-                    model=model, max_tokens=4096, system=system, output_format=schema,
-                    output_config={"effort": "low"}, messages=[{"role": "user", "content": content}])
+                response = await client.messages.create(
+                    model=model, max_tokens=4096, system=system, output_config=output,
+                    messages=[{"role": "user", "content": content}])
             except anthropic.APIError as err:
                 raise _error(err) from None
-            except ValueError as err:  # testo che non rispetta lo schema
-                log.warning("%s di %s non utilizzabile: %s", what, model, _invalid(err))
-                continue
-            _usage(what, response, model)
-            if response.stop_reason == "end_turn" and response.parsed_output is not None:
-                return response.parsed_output
+            _usage(what, response, model)  # anche di una risposta che poi si scarta: il costo resta completo
+            if response.stop_reason == "end_turn":
+                try:
+                    return schema.model_validate_json("".join(b.text for b in response.content if b.type == "text"))
+                except ValueError as err:  # testo che non rispetta lo schema
+                    log.warning("%s di %s non utilizzabile: %s", what, model, _invalid(err))
+                    continue
             category = getattr(getattr(response, "stop_details", None), "category", None)
             log.warning("%s di %s finita con %s%s", what, model, response.stop_reason,
                         f" ({category})" if category else "")

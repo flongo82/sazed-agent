@@ -155,6 +155,7 @@ class Processor:
         self.config_pause = config_pause  # attesa dopo un token rifiutato, senza contare tentativi
         self.clock, self.read_wait, self.listen_wait = clock, read_wait, listen_wait
         self.wake = {lane: asyncio.Event() for lane in ("commands", "intake", "answers", "reading", "meaning")}
+        self.watched = set()  # i reel di cui, nella lettura in corso, il video è già arrivato
 
     def notify(self):
         """C'è lavoro nuovo nel registro: sveglia le corsie."""
@@ -526,6 +527,7 @@ class Processor:
         return ids
 
     async def _read(self, item):
+        self.watched.discard(item.id)
         try:
             extract = await (self._read_link(item) if item.source == "link" else _read_note(item)
                              if item.source in NOTES else self._read_file(item))
@@ -558,7 +560,7 @@ class Processor:
                     richer = await self._video_after_all(item, extract)
                     if richer is not None:
                         extract, description = richer, await self._describe(item, richer)
-                elif self._reel(item):
+                elif self._reel(item) and item.id not in self.watched:
                     log.info("elemento %s: la didascalia del reel basta, il video non si chiede", item.id)
             except ClaudeError as err:
                 if err.config_error:
@@ -710,7 +712,7 @@ class Processor:
     def _video_needed(self, item, extract, description):
         """True se di un reel didascalia e copertina non bastano: Claude non ne capisce nulla o non
         ne sa fare un riassunto (senza Claude: se non c'è la didascalia)."""
-        if not self._reel(item):
+        if not self._reel(item) or item.id in self.watched:  # il video c'è già: non si chiede due volte
             return False
         if description is None:
             return not extract.text
@@ -725,6 +727,7 @@ class Processor:
             log.warning("elemento %s: il video del reel non si scarica (%s), resta l'anteprima", item.id, err)
             return None
         log.info("elemento %s: il video del reel è arrivato, senza account", item.id)
+        self.watched.add(item.id)
         return extract
 
     async def _read_file(self, item):

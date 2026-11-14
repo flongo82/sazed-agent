@@ -242,6 +242,10 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
   finito un lavoro. Se cambia il protocollo, o il modo in cui l'agente lo usa, deve passare
   anche `scripts/contract-test.sh`. I test non dipendono da Telegram, Cloudflare o dall'API di Claude reali:
   si usano server finti, come in `sazed-bot`.
+- Le risposte strutturate si chiedono con `messages.create` e `output_config.format` (lo schema
+  da `anthropic.transform_schema`) e si validano nel codice: così token e motivo d'arresto si
+  registrano anche per una risposta che poi si scarta. Un tipo fuori elenco diventa nessun tipo
+  (`Kind`, `WorkKind`), invece di far scartare tutta la risposta.
 - Costi contenuti: Haiku per interpretare e rispondere, Sonnet per le schede (decisione del 10
   novembre 2026); altri modelli o servizi a pagamento solo chiedendo. I modelli stanno in
   `config.toml` (`[claude] model` e `careful_model`), mai nel codice: la chiave non è legata a un

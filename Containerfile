@@ -36,3 +36,7 @@ COPY scripts/ scripts/
 COPY config.example.toml ./
 
 ENTRYPOINT ["python3", "-m", "sazed_agent"]
+
+# Per riconoscere le immagini vecchie dell'agente, che scripts/build.sh toglie. In fondo: cambiarla
+# non rifà i passi di prima.
+LABEL sazed.component="agent"

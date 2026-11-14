@@ -130,8 +130,9 @@ Through MTProto the agent logs in with the bot token, never with your account: `
 `secrets/mtproto/`, the only part of `secrets/` mounted writable.
 
 As a service, the agent's logs are in `journalctl --user -u sazed-agent -f`; after
-`scripts/build.sh`, `systemctl --user restart sazed-agent` brings in the new image. It starts
-when you log in; to start it with the computer, before any login, enable lingering for your user
+`scripts/build.sh`, `systemctl --user restart sazed-agent` brings in the new image (the build
+removes the agent's older images). Right after the computer starts it waits ten seconds before
+starting, so as not to collide with the desktop setting itself up. It starts when you log in; to start it with the computer, before any login, enable lingering for your user
 (`loginctl enable-linger`).
 
 Run one agent per bot. If another agent connects to the same Worker, the Worker closes this
