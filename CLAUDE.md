@@ -114,6 +114,8 @@ scripts/test.sh tests.test_journal # un solo modulo di test
 scripts/contract-test.sh           # agente contro il Worker in wrangler dev (Node di ../sazed-bot)
 scripts/run.sh                     # avvia l'agente a mano nel container (podman stop sazed-agent)
 scripts/install-service.sh         # l'agente come servizio dell'utente (Quadlet): --remove, --print
+scripts/install-backup.sh          # copia giornaliera di coppermind in [backup] directory: --remove
+scripts/backup.py                  # una copia adesso (gira sul computer, solo libreria standard)
 systemctl --user restart sazed-agent   # dopo scripts/build.sh, con il servizio
 journalctl --user -u sazed-agent -f    # i log del servizio
 scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente acceso)

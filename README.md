@@ -73,8 +73,8 @@ back into the chat.
 
 ## Status
 
-Working end to end with `sazed-bot`, and it can run as a service of your user. Not there yet:
-the place and date of photos (EXIF), and backups of the catalogue.
+Working end to end with `sazed-bot`, and it can run as a service of your user, with a daily copy
+of the catalogue. Not there yet: the place and date of photos (EXIF).
 
 ## Getting started
 
@@ -98,6 +98,8 @@ scripts/build.sh          # builds the sazed-agent image (podman rmi sazed-agent
 scripts/test.sh           # runs the tests in the container, without network access
 scripts/run.sh check      # verifies configuration and secrets, without connecting to anything
 scripts/run.sh            # starts the agent by hand (podman stop sazed-agent stops it)
+scripts/install-backup.sh   # a copy of coppermind every day, into [backup] directory of
+                          # config.toml (a folder a cloud client syncs, for example)
 scripts/install-service.sh  # runs it as a service of your user instead (Podman Quadlet and
                           # systemd): it starts at login, restarts if it fails; --remove removes it
 scripts/contract-test.sh  # the agent against the Worker's code in wrangler dev, with Node and
@@ -158,7 +160,14 @@ Only links, metadata and extracted text are kept: the sources stay where they ar
 files stay in the Telegram chat. Downloaded files live in a temporary folder that disappears
 right after they are read. What goes to the Claude API is the text of your messages and what
 was read; titles and authors of published works (of your documents, or named in your notes) go
-to the free catalogues; nothing else leaves your computer.
+to the free catalogues; the daily copies of the catalogue go to the folder you choose; nothing
+else leaves your computer.
+
+The daily copy (`scripts/backup.py`, run by a timer of your user) is taken with SQLite's backup
+API while the agent runs, checked, compressed and moved into the folder in one step, readable
+only by you; the last 14 stay. To restore one, stop the agent, then
+`gunzip -c <copy> > data/coppermind.db`, remove `data/coppermind.db-wal` and `-shm`, and start it
+again.
 
 ## Make it yours
 

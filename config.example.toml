@@ -60,3 +60,10 @@ pong_timeout = 10    # seconds to wait for the pong before reconnecting
 
 [retries]
 delays = [5, 30, 120, 600, 3600]   # seconds before each new attempt; then the item fails
+
+# A copy of coppermind (the catalogue and the journal of messages) every day, in a folder of your
+# choice: one that a cloud client syncs keeps it off this computer too. Set it here, then run
+# scripts/install-backup.sh. Secrets, models and configuration are not copied.
+# [backup]
+# directory = "/a/folder/that/a/cloud/client/syncs/sazed"
+# keep = 14   # how many daily copies stay
