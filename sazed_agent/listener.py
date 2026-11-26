@@ -28,6 +28,7 @@ SCREEN_FRAMES = 120     # al più, distribuiti su tutto il video
 CLAUDE_FRAMES = 12      # fotogrammi per Claude al più: uno per ogni scritta diversa
 CONTEXT_FRAMES = 4      # almeno, per vedere che cosa mostra un video anche senza scritte
 FRAME_WIDTH = 640       # abbastanza per leggere le scritte, poco per l'API di Claude
+PICTURE_SIDE = 1568     # il lato lungo di una foto troppo grande per l'API di Claude, rimpicciolita
 OCR_CONFIDENCE = 60     # sotto, una parola letta da tesseract è più probabilmente rumore
 OCR_SURE = 85           # una lettera sola ("e", "a", "è") si tiene solo se tesseract ne è sicuro
 OCR_PARALLEL = 4        # letture di tesseract insieme, un processore ciascuna
@@ -50,6 +51,21 @@ class Listener:
                  tesseract="tesseract"):
         self.model, self.threads = Path(model), threads
         self.ffmpeg, self.ffprobe, self.whisper, self.tesseract = ffmpeg, ffprobe, whisper, tesseract
+
+    async def picture(self, path):
+        """Una foto troppo grande per l'API di Claude, o in un formato che non accetta (l'HEIC
+        dell'iPhone), come JPEG con il lato lungo di PICTURE_SIDE; None se ffmpeg non la legge."""
+        out = Path(path).with_name("picture.jpg")
+        side = f"'min({PICTURE_SIDE},iw)':'min({PICTURE_SIDE},ih)'"
+        try:
+            await run_program([self.ffmpeg, "-nostdin", "-v", "error", "-i", str(path), "-frames:v", "1",
+                               "-vf", f"scale={side}:force_original_aspect_ratio=decrease", "-q:v", "3", "-y",
+                               str(out)], 60, "foto non rimpicciolita", nice=True)
+            return out.read_bytes() if out.is_file() and out.stat().st_size else None
+        except ReadError:
+            return None
+        finally:
+            out.unlink(missing_ok=True)
 
     async def listen(self, path, video=False):
         """Ciò che si sente in un file e, se video, ciò che si vede: un Extract con la

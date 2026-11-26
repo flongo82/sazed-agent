@@ -27,6 +27,10 @@ parole. Un documento di norma si legge solo in parte (i dati del file e le prime
 il testo solo se l'utente lo chiede (read_in_full), e dentro un testo lungo passages trova i
 punti che parlano di qualcosa.
 
+Luoghi (R8, dalla versione 7): una foto o un video può avere il luogo e il giorno dello scatto,
+dai dati della foto o dalle parole dell'utente, che valgono di più; il nome del luogo lo cerca chi
+legge la coda places_todo (Nominatim), e le sue risposte restano in geocodes.
+
 Ricerca: filtri esatti (tipo, piattaforma, sito, ingresso, date), che danno elenchi completi e
 il loro totale, più il testo con FTS5 (senza badare agli accenti, anche per inizio di parola).
 E per significato (by_meaning): ogni elemento letto ha un vettore, calcolato fuori da qui
@@ -36,6 +40,7 @@ basta, senza indici vettoriali.
 """
 
 import json
+import math
 import re
 import sqlite3
 import time
@@ -46,12 +51,12 @@ import numpy
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-VERSION = 6
+VERSION = 7
 SOURCES = ("note", "link", "photo", "video", "video_note", "voice", "audio", "document")
 FILES = SOURCES[2:]
 EXTRACTIONS = ("pending", "complete", "partial", "failed", "unavailable")
 
-ITEMS = f"""(
+ITEMS_6 = f"""(
   id          INTEGER PRIMARY KEY AUTOINCREMENT,   -- mai riusato
   chat_id     INTEGER NOT NULL,   -- il messaggio che lo porta, il primo fra quelli che ci sono
   message_id  INTEGER NOT NULL,
@@ -83,6 +88,10 @@ ITEMS = f"""(
   retryable     INTEGER NOT NULL DEFAULT 0,  -- 1: lettura fallita per un problema passeggero: si può riprovare
   reading       INTEGER NOT NULL DEFAULT 0   -- cresce a ogni nuova lettura: l'esito di una vecchia non si scrive
 )"""
+# Dalla versione 7: da dove viene il luogo (place, latitude, longitude): "photo", i dati della foto,
+# o "words", le parole dell'utente, che valgono di più.
+ITEMS = ITEMS_6.replace("DEFAULT 0   -- cresce a ogni nuova lettura", "DEFAULT 0,  -- cresce a ogni nuova lettura")
+ITEMS = ITEMS[:ITEMS.rindex("\n)")] + "\n  place_source  TEXT\n)"
 COLUMNS_5 = ("id, chat_id, message_id, source, origin, url, platform, site, kind, title, authors, topics, summary,"
              " note, content, extraction, place, latitude, longitude, taken_at, media, sent_at, saved_at,"
              " updated_at, read_attempts, next_read_at, read_error, read_full, retryable")
@@ -95,16 +104,17 @@ CREATE INDEX IF NOT EXISTS items_sent ON items (sent_at);
 CREATE INDEX IF NOT EXISTS items_reading ON items (extraction, next_read_at);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
-  title, authors, topics, summary, note, content, url,
+  title, authors, topics, summary, note, content, url, place,
   content='items', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
 );
 CREATE TRIGGER IF NOT EXISTS items_fts_insert AFTER INSERT ON items BEGIN
-  INSERT INTO items_fts (rowid, title, authors, topics, summary, note, content, url)
-  VALUES (new.id, new.title, new.authors, new.topics, new.summary, new.note, new.content, new.url);
+  INSERT INTO items_fts (rowid, title, authors, topics, summary, note, content, url, place)
+  VALUES (new.id, new.title, new.authors, new.topics, new.summary, new.note, new.content, new.url, new.place);
 END;
 CREATE TRIGGER IF NOT EXISTS items_fts_delete AFTER DELETE ON items BEGIN
-  INSERT INTO items_fts (items_fts, rowid, title, authors, topics, summary, note, content, url)
-  VALUES ('delete', old.id, old.title, old.authors, old.topics, old.summary, old.note, old.content, old.url);
+  INSERT INTO items_fts (items_fts, rowid, title, authors, topics, summary, note, content, url, place)
+  VALUES ('delete', old.id, old.title, old.authors, old.topics, old.summary, old.note, old.content, old.url,
+          old.place);
 END;
 CREATE TABLE IF NOT EXISTS meanings (
   item_id     INTEGER PRIMARY KEY,
@@ -115,12 +125,13 @@ CREATE TABLE IF NOT EXISTS meanings (
 CREATE TRIGGER IF NOT EXISTS meanings_delete AFTER DELETE ON items BEGIN
   DELETE FROM meanings WHERE item_id = old.id;
 END;
-CREATE TRIGGER IF NOT EXISTS items_fts_update AFTER UPDATE OF title, authors, topics, summary, note, content, url
-ON items BEGIN
-  INSERT INTO items_fts (items_fts, rowid, title, authors, topics, summary, note, content, url)
-  VALUES ('delete', old.id, old.title, old.authors, old.topics, old.summary, old.note, old.content, old.url);
-  INSERT INTO items_fts (rowid, title, authors, topics, summary, note, content, url)
-  VALUES (new.id, new.title, new.authors, new.topics, new.summary, new.note, new.content, new.url);
+CREATE TRIGGER IF NOT EXISTS items_fts_update
+AFTER UPDATE OF title, authors, topics, summary, note, content, url, place ON items BEGIN
+  INSERT INTO items_fts (items_fts, rowid, title, authors, topics, summary, note, content, url, place)
+  VALUES ('delete', old.id, old.title, old.authors, old.topics, old.summary, old.note, old.content, old.url,
+          old.place);
+  INSERT INTO items_fts (rowid, title, authors, topics, summary, note, content, url, place)
+  VALUES (new.id, new.title, new.authors, new.topics, new.summary, new.note, new.content, new.url, new.place);
 END;
 CREATE TABLE IF NOT EXISTS mentions (
   item_id     INTEGER NOT NULL,
@@ -135,6 +146,23 @@ CREATE INDEX IF NOT EXISTS mentions_message ON mentions (chat_id, message_id);
 CREATE TRIGGER IF NOT EXISTS mentions_delete AFTER DELETE ON items BEGIN
   DELETE FROM mentions WHERE item_id = old.id;
 END;
+CREATE TABLE IF NOT EXISTS places_todo (
+  item_id     INTEGER PRIMARY KEY,
+  source      TEXT    NOT NULL,   -- "photo": se ne cerca il nome dalle coordinate; "words": il luogo detto
+  query       TEXT,               -- il luogo come l'ha detto l'utente
+  latitude    REAL,
+  longitude   REAL,
+  attempts    INTEGER NOT NULL DEFAULT 0,
+  next_at     REAL    NOT NULL DEFAULT 0
+);
+CREATE TRIGGER IF NOT EXISTS places_todo_delete AFTER DELETE ON items BEGIN
+  DELETE FROM places_todo WHERE item_id = old.id;
+END;
+CREATE TABLE IF NOT EXISTS geocodes (
+  query       TEXT    PRIMARY KEY,  -- la domanda a Nominatim: lo stesso luogo non si chiede due volte
+  result      TEXT,                 -- JSON (nome, coordinate), o NULL se non ha trovato nulla
+  asked_at    REAL    NOT NULL
+);
 """
 
 # Da una versione dello schema alla successiva: ciò che manca a un database di prima. Dopo una
@@ -150,10 +178,14 @@ MIGRATIONS = {
     4: (),  # la tabella dei significati, nuova: la crea lo schema
     5: ("ALTER TABLE items ADD COLUMN retryable INTEGER NOT NULL DEFAULT 0",),
     # numeri mai riusati (AUTOINCREMENT) e numero di lettura: la tabella si rifà, con i suoi dati
-    6: (f"CREATE TABLE items_v6 {ITEMS}", f"INSERT INTO items_v6 ({COLUMNS_5}) SELECT {COLUMNS_5} FROM items",
+    6: (f"CREATE TABLE items_v6 {ITEMS_6}", f"INSERT INTO items_v6 ({COLUMNS_5}) SELECT {COLUMNS_5} FROM items",
         "DROP TRIGGER IF EXISTS items_fts_insert", "DROP TRIGGER IF EXISTS items_fts_delete",
         "DROP TRIGGER IF EXISTS items_fts_update", "DROP TRIGGER IF EXISTS meanings_delete",
         "DROP TABLE items", "ALTER TABLE items_v6 RENAME TO items", "DROP TABLE IF EXISTS items_fts"),
+    # i luoghi (R8): da dove vengono, la coda per Nominatim, e il luogo nell'indice del testo
+    7: ("ALTER TABLE items ADD COLUMN place_source TEXT",
+        "DROP TRIGGER IF EXISTS items_fts_insert", "DROP TRIGGER IF EXISTS items_fts_delete",
+        "DROP TRIGGER IF EXISTS items_fts_update", "DROP TABLE IF EXISTS items_fts"),
 }
 # Dopo lo schema: i dati che una tabella nuova eredita. Le parole di prima restano tutte al
 # messaggio che porta l'elemento: quale messaggio avesse aggiunto che cosa non si sa più.
@@ -163,7 +195,7 @@ FILLS = {
 }
 
 # Peso di ogni colonna di items_fts nell'ordinamento per pertinenza (bm25).
-WEIGHTS = (4.0, 3.0, 3.0, 2.0, 2.0, 1.0, 1.0)
+WEIGHTS = (4.0, 3.0, 3.0, 2.0, 2.0, 1.0, 1.0, 3.0)
 PASSAGE = 1500   # caratteri di un passaggio di un testo lungo
 
 # Le piattaforme che si riconoscono dall'indirizzo: nome, come si scrive, domini.
@@ -239,6 +271,19 @@ class Item:
     retryable: bool = False    # la lettura è fallita per un problema passeggero: si può riprovare
     updated_at: float = 0.0    # l'ultimo cambiamento: il significato calcolato prima va rifatto
     reading: int = 0           # il numero della lettura: l'esito si scrive solo se è ancora quello
+    place_source: str | None = None   # "photo" (i dati della foto) o "words" (le parole dell'utente)
+
+
+@dataclass(frozen=True)
+class PlaceJob:
+    """Un luogo da chiedere a Nominatim: il nome dalle coordinate di una foto ("photo"), o il luogo
+    che l'utente ha detto ("words")."""
+    item_id: int
+    source: str
+    query: str | None
+    latitude: float | None
+    longitude: float | None
+    attempts: int = 0
 
 
 @dataclass(frozen=True)
@@ -646,6 +691,128 @@ class Coppermind:
                                    (chat_id, message_id)).fetchone()
         return self.db.execute("SELECT * FROM items WHERE origin = ?", (origin,)).fetchone()
 
+    def photo_place(self, item_id, latitude, longitude, taken_at, reading=None):
+        """Dove e quando è stata scattata una foto, dai suoi dati (EXIF). Le parole dell'utente
+        valgono di più: se ha già detto dov'è, il luogo resta il suo; la data della foto vale solo se
+        non se ne sa un'altra. Le coordinate valgono subito, il nome del luogo lo cerca poi Nominatim
+        (next_place). Con reading, solo se l'elemento è ancora a quella lettura. True se cambia qualcosa."""
+        with transaction(self.db):
+            row = self.db.execute("SELECT place_source, taken_at, reading FROM items WHERE id = ?",
+                                  (item_id,)).fetchone()
+            if row is None or reading is not None and row["reading"] != reading:
+                return False
+            told = row["place_source"] == "words" or self.db.execute(
+                "SELECT 1 FROM places_todo WHERE item_id = ? AND source = 'words'", (item_id,)).fetchone()
+            changes = {}
+            if latitude is not None and longitude is not None and not told:
+                changes.update(latitude=latitude, longitude=longitude, place_source="photo")
+                self._want_place(item_id, "photo", None, latitude, longitude)
+            if taken_at is not None and row["taken_at"] is None:
+                changes["taken_at"] = int(taken_at)
+            self._change(item_id, changes)
+        return bool(changes)
+
+    def words_place(self, item_id, place, taken_at=None):
+        """Dove e quando è stata scattata una foto (o girato un video), come lo dice l'utente: vale
+        più dei dati della foto, e parole nuove sostituiscono le vecchie. La data vale subito, il
+        luogo lo cerca poi Nominatim (next_place). False se l'elemento non c'è."""
+        with transaction(self.db):
+            if not self.db.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone():
+                return False
+            if place:
+                self._want_place(item_id, "words", place, None, None)
+            if taken_at is not None:
+                self._change(item_id, {"taken_at": int(taken_at)})
+        return True
+
+    def next_place(self):
+        """Il prossimo luogo da chiedere a Nominatim adesso, o None."""
+        row = self.db.execute("SELECT * FROM places_todo WHERE next_at <= ? ORDER BY next_at, item_id LIMIT 1",
+                              (self.clock(),)).fetchone()
+        return PlaceJob(row["item_id"], row["source"], row["query"], row["latitude"], row["longitude"],
+                        row["attempts"]) if row else None
+
+    def next_placing(self):
+        """L'istante del prossimo luogo da chiedere, o None."""
+        return self.db.execute("SELECT MIN(next_at) FROM places_todo").fetchone()[0]
+
+    def place_found(self, job, name, latitude=None, longitude=None):
+        """Nominatim ha trovato il luogo. Di una foto resta la posizione esatta e si aggiunge il nome;
+        del luogo detto dall'utente si scrivono nome e coordinate. Se nel frattempo è cambiato che
+        cosa cercare, questo risultato non vale più."""
+        with transaction(self.db):
+            if not self._still(job):
+                return False
+            if job.source == "words":
+                self._change(job.item_id, {"place": name, "latitude": latitude, "longitude": longitude,
+                                           "place_source": "words"})
+            elif self.db.execute("SELECT place_source FROM items WHERE id = ?",
+                                 (job.item_id,)).fetchone()[0] != "words":
+                self._change(job.item_id, {"place": name})
+            self.db.execute("DELETE FROM places_todo WHERE item_id = ?", (job.item_id,))
+        return True
+
+    def place_unknown(self, job):
+        """Nominatim non conosce il luogo: quello detto dall'utente resta com'è, come parole e senza
+        coordinate; di una foto restano le coordinate, senza nome."""
+        with transaction(self.db):
+            if not self._still(job):
+                return False
+            if job.source == "words":
+                self._change(job.item_id, {"place": job.query, "latitude": None, "longitude": None,
+                                           "place_source": "words"})
+            self.db.execute("DELETE FROM places_todo WHERE item_id = ?", (job.item_id,))
+        return True
+
+    def place_failed(self, job, delays):
+        """Nominatim non ha risposto: si riprova dopo l'attesa successiva; finite le attese, il
+        luogo resta come se Nominatim non lo conoscesse."""
+        if job.attempts >= len(delays):
+            return self.place_unknown(job)
+        with transaction(self.db):
+            if self._still(job):
+                self.db.execute("UPDATE places_todo SET attempts = ?, next_at = ? WHERE item_id = ?",
+                                (job.attempts + 1, self.clock() + delays[job.attempts], job.item_id))
+        return False
+
+    def geocode(self, query):
+        """Ciò che Nominatim ha già risposto a query: (True, risultato o None) se lo si è chiesto,
+        altrimenti (False, None)."""
+        row = self.db.execute("SELECT result FROM geocodes WHERE query = ?", (query,)).fetchone()
+        return (True, json.loads(row[0]) if row[0] else None) if row else (False, None)
+
+    def keep_geocode(self, query, result):
+        with transaction(self.db):
+            self.db.execute("INSERT OR REPLACE INTO geocodes (query, result, asked_at) VALUES (?, ?, ?)",
+                            (query, json.dumps(result, ensure_ascii=False) if result else None, self.clock()))
+
+    def near(self, latitude, longitude, km, *, kind=None, source=None, since=None, until=None, limit=10):
+        """Gli elementi con un luogo entro km chilometri dal punto dato, fra quelli che rispondono ai
+        filtri, come (elemento, chilometri), i più vicini per primi."""
+        where, params = _filters(kind, None, None, source, None, since, until)
+        rows = self.db.execute(
+            "SELECT * FROM items WHERE latitude IS NOT NULL AND longitude IS NOT NULL"
+            f"{''.join(' AND ' + w for w in where)}", params).fetchall()
+        found = sorted((d, r["id"], r) for r in rows
+                       if (d := _distance(latitude, longitude, r["latitude"], r["longitude"])) <= km)
+        return [(_item(r), round(d, 1)) for d, _, r in found[:limit]]
+
+    def _want_place(self, item_id, source, query, latitude, longitude):
+        self.db.execute("INSERT OR REPLACE INTO places_todo (item_id, source, query, latitude, longitude,"
+                        " attempts, next_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
+                        (item_id, source, query, latitude, longitude, self.clock()))
+
+    def _still(self, job):
+        """True se in coda c'è ancora proprio questo lavoro (l'utente non ha detto altro nel frattempo)."""
+        row = self.db.execute("SELECT source, query, latitude, longitude FROM places_todo WHERE item_id = ?",
+                              (job.item_id,)).fetchone()
+        return row is not None and tuple(row) == (job.source, job.query, job.latitude, job.longitude)
+
+    def _change(self, item_id, changes):
+        if changes:
+            self.db.execute(f"UPDATE items SET {', '.join(f'{k} = ?' for k in changes)}, updated_at = ? WHERE id = ?",
+                            (*changes.values(), self.clock(), item_id))
+
     def _words(self, item_id, chat_id, message_id):
         """Le parole che un messaggio ha detto di un elemento, o None."""
         row = self.db.execute("SELECT words FROM mentions WHERE item_id = ? AND chat_id = ? AND message_id = ?",
@@ -788,7 +955,7 @@ def _item(row):
         media=json.loads(row["media"]) if row["media"] else {}, sent_at=row["sent_at"],
         saved_at=row["saved_at"], read_error=row["read_error"], read_full=bool(row["read_full"]),
         retryable=bool(row["retryable"]),
-        updated_at=row["updated_at"], reading=row["reading"],
+        updated_at=row["updated_at"], reading=row["reading"], place_source=row["place_source"],
     )
 
 
@@ -804,13 +971,22 @@ def _filters(kind, platform, site, source, extraction, since, until):
         site = _bare_host(site.strip().lower())
         where.append("(items.site = ? OR substr(items.site, -?) = ?)")
         params += [site, len(site) + 1, "." + site]
+    # per una foto o un video conta il giorno dello scatto, se si sa; per il resto quello dell'invio
     if since is not None:
-        where.append("items.sent_at >= ?")
+        where.append("COALESCE(items.taken_at, items.sent_at) >= ?")
         params.append(since)
     if until is not None:
-        where.append("items.sent_at < ?")
+        where.append("COALESCE(items.taken_at, items.sent_at) < ?")
         params.append(until)
     return where, params
+
+
+def _distance(lat1, lon1, lat2, lon2):
+    """I chilometri fra due punti sulla Terra (formula dell'emisenoverso)."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    a = (math.sin((p2 - p1) / 2) ** 2
+         + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2)
+    return 2 * 6371.0 * math.asin(min(1.0, math.sqrt(a)))
 
 
 def _plain(text):

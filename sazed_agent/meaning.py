@@ -18,6 +18,7 @@ import os
 import secrets
 import shutil
 import tempfile
+import time
 from pathlib import Path
 
 import httpx
@@ -157,6 +158,8 @@ def card(item):
              f"Topics: {', '.join(item.topics)}" if item.topics else None,
              f"Summary: {item.summary}" if item.summary else None,
              f"Note: {item.note}" if item.note else None,
+             f"Place: {item.place}" if item.place else None,
+             f"Taken: {time.strftime('%Y-%m-%d', time.localtime(item.taken_at))}" if item.taken_at else None,
              f"From: {item.platform if item.platform and item.platform != 'web' else item.site}"
              if item.site else None,
              f"Content: {' '.join(item.content[:CONTENT_PART].split())}" if item.content else None]

@@ -11,6 +11,7 @@ from sazed_agent.claude import Answer, Claude, ClaudeError, Classification, Inte
 from sazed_agent.coppermind import Coppermind, Draft
 from sazed_agent.journal import Journal
 from sazed_agent.meaning import MeaningError
+from sazed_agent.places import Place
 from sazed_agent.reader import Extract
 from tests.fake_claude import KEY, FakeClaude, description, images, interpretation, tool
 from tests.fake_meanings import FakeMeanings, vector
@@ -325,6 +326,40 @@ class ClaudeTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(0.3 <= i["similarity"] <= 1 for i in found))
         self.assertTrue(requests[2]["body"]["messages"][4]["content"][0]["is_error"])
         self.assertEqual(meanings.calls[0], (["un dolce al cucchiaio"], True))  # come domanda
+
+    async def test_the_words_say_where_and_when_a_photo_was_taken(self):
+        self.fake.on("interpret", lambda m: interpretation(
+            comment="scattata a Siracusa", comment_on=[self.photo.id],
+            taken=[(self.photo.id, "Siracusa", "2026-08-12"), (999, "Roma", None), (self.link.id, None, "12/08")]))
+        meaning = await self.claude.interpret(self.earlier, "scattata a Siracusa", [self.link, self.photo], "it",
+                                              today="2026-11-15")
+        self.assertEqual(meaning.taken, ((self.photo.id, "Siracusa", "2026-08-12"),))  # solo gli elementi mostrati
+        self.assertEqual(self.fake.messages("interpret")[-1]["today"], "2026-11-15")
+        self.assertEqual(Interpretation.from_dict(meaning.to_dict()), meaning)
+        self.assertEqual(Interpretation.from_dict({"note": "x"}).taken, ())  # registrata prima dei luoghi
+
+    async def test_an_answer_can_search_near_a_place(self):
+        class FakePlaces:
+            async def search(self, text, language):
+                return Place("Catania, Sicilia, Italia", 37.5079, 15.0830) if text == "Catania" else None
+        self.memory.words_place(self.photo.id, "Siracusa", 1_786_528_800)
+        self.memory.place_found(self.memory.next_place(), "Siracusa, Sicilia, Italia", 37.0755, 15.2866)
+        turns = iter([tool("search_near", {"place": "Catania", "km": 60}), tool("search_near", {"place": "Atlantide"}),
+                      "una foto a Siracusa."])
+        self.fake.on("answer", lambda messages: next(turns))
+        answer = await self.claude.answer([], "che foto ho vicino a Catania?", [], "it", self.memory, "2026-11-15",
+                                          places=FakePlaces())
+        self.assertEqual(answer.text, "una foto a Siracusa.")
+        requests = self.fake.of("answer")
+        self.assertIn("search_near", {t["name"] for t in requests[0]["body"]["tools"]})
+        found = json.loads(requests[1]["body"]["messages"][2]["content"][0]["content"])
+        self.assertEqual(found["place"], "Catania, Sicilia, Italia")
+        self.assertEqual([(i["id"], i["place"], i["taken"], round(i["km"])) for i in found["items"]],
+                         [(self.photo.id, "Siracusa, Sicilia, Italia", "2026-08-12", 51)])
+        self.assertIn("does not know", requests[2]["body"]["messages"][4]["content"][0]["content"])
+        self.fake.on("answer", lambda messages: "niente.")
+        await self.claude.answer([], "foto?", [], "it", self.memory, "2026-11-15")  # senza Nominatim: niente strumento
+        self.assertNotIn("search_near", {t["name"] for t in self.fake.of("answer")[-1]["body"]["tools"]})
 
     async def test_without_the_model_there_is_no_search_by_meaning(self):
         await self.claude.answer([], "che dolci ho?", [], "it", self.memory, "2026-11-08")

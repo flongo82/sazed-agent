@@ -36,6 +36,7 @@ from pydantic import BaseModel, BeforeValidator
 
 from .coppermind import FILES, SOURCES, parse_link, platform_label
 from .meaning import MeaningError
+from .reader import ReadError
 
 log = logging.getLogger("sazed_agent.claude")
 
@@ -81,6 +82,11 @@ catalogues; false otherwise.
 with them), copied verbatim; null otherwise. comment_on: the ids of those items, from the \
 current message or, when the words follow up on an earlier message (a comment sent right after \
 a link, or a reply to it), from that message.
+- taken: for photos and videos the words speak of (of the current message or an earlier one, by \
+id), where and when they were taken, when the words say it: place as the person names it (a \
+town, a landmark, an address), null if they do not say where; date as YYYY-MM-DD, null if they \
+do not say when (today is given, for words like "ieri"). Empty when the words say neither. The \
+words still go in comment or note as usual.
 - question: what the person asks or requests, in their words; null otherwise. about: the ids of \
 the items it is about, current or earlier; empty when it is about the knowledge base in general.
 - read_in_full: documents are normally read only in part (the file data and the first pages). When \
@@ -165,7 +171,9 @@ it is an automatic transcript that can mishear words, names above all: look for 
 read_passages finds the passages of a long text (a document or a book read in full) that speak \
 of something. search_meaning, when there, finds items by what they are about, even with other \
 words or in another language: use it for vague memories and descriptions, and when search_items \
-finds nothing; its similarity says how close each item is.
+finds nothing; its similarity says how close each item is. Photos and videos can have a place and \
+the day they were taken (taken): search_items finds places by their words (a town, a region) and \
+filters by that day; search_near, when there, finds what was taken near a place.
 
 Documents are read only in part unless the person asks (reading partial: the file data and the \
 first pages, sometimes with a summary from a public catalogue): when a question needs more, say \
@@ -194,15 +202,16 @@ TOOLS = [
         "input_schema": {
             "type": "object",
             "properties": {
-                "text": {"type": "string", "description": "words to look for in titles, topics, notes and contents"},
+                "text": {"type": "string",
+                         "description": "words to look for in titles, topics, notes, places and contents"},
                 "any_word": {"type": "boolean", "description": "true: at least one word; false (default): all"},
                 "kind": {"type": "string", "enum": list(KINDS)},
                 "source": {"type": "string", "enum": list(SOURCES),
                            "description": "how it arrived: note, link, or a kind of file"},
                 "platform": {"type": "string", "description": "youtube, instagram, tiktok, web, ..."},
                 "site": {"type": "string", "description": "a site, such as giallozafferano.it"},
-                "since": {"type": "string", "description": "sent on or after this day, YYYY-MM-DD"},
-                "until": {"type": "string", "description": "sent before this day, YYYY-MM-DD"},
+                "since": {"type": "string", "description": "sent (a photo or video: taken, when known) on or after this day, YYYY-MM-DD"},
+                "until": {"type": "string", "description": "sent (a photo or video: taken, when known) before this day, YYYY-MM-DD"},
                 "limit": {"type": "integer", "description": f"at most {SEARCH_MAX}, default 10"},
             },
             "additionalProperties": False,
@@ -248,6 +257,28 @@ TOOLS = [
 ]
 
 
+PLACE_TOOL = {
+    "name": "search_near",
+    "description": (
+        "Items with a place (photos and videos: where they were taken) within some kilometres of a place, "
+        "closest first, each with its distance in km. The place is looked up in OpenStreetMap. Accepts the same "
+        "exact filters as search_items."),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "place": {"type": "string", "description": "a town, a landmark or an address"},
+            "km": {"type": "number", "description": "how far from it, in kilometres; default 10"},
+            "kind": {"type": "string", "enum": list(KINDS)},
+            "source": {"type": "string", "enum": list(SOURCES)},
+            "since": {"type": "string", "description": "taken (or sent) on or after this day, YYYY-MM-DD"},
+            "until": {"type": "string", "description": "taken (or sent) before this day, YYYY-MM-DD"},
+            "limit": {"type": "integer", "description": f"at most {SEARCH_MAX}, default 10"},
+        },
+        "required": ["place"],
+        "additionalProperties": False,
+    },
+}
+
 MEANING_TOOL = {
     "name": "search_meaning",
     "description": (
@@ -262,8 +293,8 @@ MEANING_TOOL = {
             "source": {"type": "string", "enum": list(SOURCES)},
             "platform": {"type": "string"},
             "site": {"type": "string"},
-            "since": {"type": "string", "description": "sent on or after this day, YYYY-MM-DD"},
-            "until": {"type": "string", "description": "sent before this day, YYYY-MM-DD"},
+            "since": {"type": "string", "description": "sent (a photo or video: taken, when known) on or after this day, YYYY-MM-DD"},
+            "until": {"type": "string", "description": "sent (a photo or video: taken, when known) before this day, YYYY-MM-DD"},
             "limit": {"type": "integer", "description": f"at most {SEARCH_MAX}, default 10"},
         },
         "required": ["text"],
@@ -317,6 +348,7 @@ class Interpretation:
     read_in_full: tuple = ()            # i documenti da leggere tutti, come chiede l'utente
     read_in_full_named: str | None = None   # o il titolo di uno che non è fra quelli mostrati
     look_up: bool = False               # la nota nomina opere: la sua scheda la scrive chi legge, con i cataloghi
+    taken: tuple = ()                   # (elemento, luogo, giorno AAAA-MM-GG): dove e quando, come lo dice l'utente
 
     @classmethod
     def plain(cls, words, current):
@@ -339,13 +371,20 @@ class Interpretation:
                    data.get("comment"), tuple(data.get("comment_on") or ()), data.get("question"),
                    tuple(data.get("about") or ()), data.get("spoken"), data.get("keep_spoken", True),
                    tuple(data.get("read_in_full") or ()), data.get("read_in_full_named"),
-                   bool(data.get("look_up", False)))
+                   bool(data.get("look_up", False)),
+                   tuple(tuple(t) for t in data.get("taken") or ()))
 
 
 @dataclass(frozen=True)
 class Answer:
     text: str | None        # None: Claude ha scelto i file senza scrivere nulla
     send_back: tuple = ()   # gli elementi di cui rimandare il messaggio originale, dopo il testo
+
+
+class _Taken(BaseModel):
+    item: int
+    place: str | None
+    date: str | None
 
 
 class _Interpretation(BaseModel):
@@ -362,6 +401,7 @@ class _Interpretation(BaseModel):
     read_in_full_named: str | None
     keep_spoken: bool
     note_names_works: bool
+    taken: list[_Taken]
 
 
 # Un tipo fuori elenco non fa scartare tutta la risposta: diventa nessun tipo (per un'opera, "other").
@@ -403,7 +443,7 @@ class Claude:
     async def close(self):
         await self.client.close()
 
-    async def interpret(self, conversation, words, items, language, reply_to=None, spoken=None):
+    async def interpret(self, conversation, words, items, language, reply_to=None, spoken=None, today=None):
         """A che cosa servono le parole del messaggio, scritte (words) e dette in un vocale
         (spoken, la trascrizione). conversation: i messaggi di prima, già come dizionari
         (thread_message); items: gli elementi di questo messaggio (Item)."""
@@ -412,6 +452,8 @@ class Claude:
         spoken = spoken[:SPOKEN_MAX] if spoken else None
         message = {"language": language, "conversation": conversation,
                    "current": {"words": words, "items": [view(i) for i in items], "reply_to": reply_to}}
+        if today:
+            message["today"] = today
         if spoken:
             message["current"]["spoken"] = spoken
         answer = await self._parse(INTERPRET, message, _Interpretation, "interpretazione",
@@ -446,10 +488,11 @@ class Claude:
                             answer.authors if document else (), document and answer.published,
                             answer.image_text, answer.useful, [(w.title, w.authors, w.kind) for w in answer.works])
 
-    async def answer(self, conversation, question, about, language, library, today, spoken=False, meanings=None):
+    async def answer(self, conversation, question, about, language, library, today, spoken=False, meanings=None,
+                     places=None):
         """La risposta a una domanda (spoken: fatta in un vocale), cercando in library
-        (coppermind), anche per significato con meanings: un Answer con il testo e i file da
-        rimandare, o None se Claude non ne dà una utilizzabile."""
+        (coppermind), anche per significato con meanings e per luogo con places: un Answer con il
+        testo e i file da rimandare, o None se Claude non ne dà una utilizzabile."""
         prompt = {"language": language, "today": today, "conversation": conversation,
                   "question": question, "items": [view(i, ITEM_CONTENT_MAX) for i in about],
                   "items_kept": library.count()}
@@ -458,12 +501,13 @@ class Claude:
         messages = [{"role": "user", "content": json.dumps(prompt, ensure_ascii=False)}]
         chosen = []  # ciò che send_back sceglie: lo rimanda il codice, dopo il testo
         for _ in range(ANSWER_TURNS):
-            response = await self._create(system=ANSWER, tools=TOOLS + ([MEANING_TOOL] if meanings else []),
+            tools = TOOLS + ([MEANING_TOOL] if meanings else []) + ([PLACE_TOOL] if places else [])
+            response = await self._create(system=ANSWER, tools=tools,
                                           messages=messages, max_tokens=8192, output_config={"effort": "medium"})
             if response.stop_reason == "tool_use":
                 messages.append({"role": "assistant", "content": response.content})
                 messages.append({"role": "user", "content": [
-                    await _tool_result(block, library, chosen, meanings)
+                    await _tool_result(block, library, chosen, meanings, places, language)
                     for block in response.content if block.type == "tool_use"]})
                 continue
             text = "".join(b.text for b in response.content if b.type == "text").strip()
@@ -532,6 +576,8 @@ def view(item, content_max=None):
     if item.read_error and item.extraction in ("failed", "unavailable"):
         out["reading_error"] = item.read_error
     out["sent"] = time.strftime("%Y-%m-%d", time.localtime(item.sent_at))
+    if item.taken_at:  # una foto o un video: il giorno dello scatto
+        out["taken"] = time.strftime("%Y-%m-%d", time.localtime(item.taken_at))
     if content_max and item.content:
         out["content"] = item.content[:content_max]
     return out
@@ -565,7 +611,23 @@ def _interpretation(answer, words, current, known, spoken=None):
         description = None
     return Interpretation(note, description, comment, comment_on if comment else (), question,
                           about if question else (), spoken, keep_spoken, read_in_full if question else (),
-                          named if question else None, bool(note and answer.note_names_works))
+                          named if question else None, bool(note and answer.note_names_works),
+                          _taken(answer.taken, known))
+
+
+def _taken(taken, known):
+    """Dove e quando, per gli elementi mostrati: il luogo come l'ha detto l'utente, il giorno solo
+    se è una data vera. Senza né l'uno né l'altro, nulla."""
+    out = {}
+    for t in taken:
+        place = _text(t.place, TITLE_MAX)
+        try:
+            day = time.strftime("%Y-%m-%d", time.strptime(t.date, "%Y-%m-%d")) if t.date else None
+        except ValueError:
+            day = None
+        if t.item in known and (place or day):
+            out[t.item] = (t.item, place, day)
+    return tuple(out.values())
 
 
 def _description(kind, title, topics, summary, authors=(), published=False, image_text=None, useful=True,
@@ -587,15 +649,28 @@ def _description(kind, title, topics, summary, authors=(), published=False, imag
                           _text(image_text, IMAGE_TEXT_MAX), bool(useful), tuple(named))
 
 
-async def _tool_result(block, library, chosen, meanings=None):
+async def _tool_result(block, library, chosen, meanings=None, places=None, language="en"):
     try:
-        result = await _run_tool(block.name, block.input or {}, library, chosen, meanings)
+        result = await _run_tool(block.name, block.input or {}, library, chosen, meanings, places, language)
         return {"type": "tool_result", "tool_use_id": block.id, "content": json.dumps(result, ensure_ascii=False)}
     except (ValueError, TypeError, MeaningError) as err:
         return {"type": "tool_result", "tool_use_id": block.id, "content": f"Error: {err}", "is_error": True}
 
 
-async def _run_tool(name, args, library, chosen, meanings=None):
+async def _run_tool(name, args, library, chosen, meanings=None, places=None, language="en"):
+    if name == "search_near" and places is not None:
+        _check_filters(args)
+        try:
+            spot = await places.search(str(args.get("place") or ""), language)
+        except ReadError:
+            return {"error": "OpenStreetMap did not answer: try again later, or search the place by its words"}
+        if spot is None:
+            return {"error": "OpenStreetMap does not know this place"}
+        km = max(0.1, min(float(args.get("km") or 10), 20000.0))
+        found = library.near(spot.latitude, spot.longitude, km, kind=args.get("kind"), source=args.get("source"),
+                             since=_day(args.get("since")), until=_day(args.get("until")),
+                             limit=max(1, min(int(args.get("limit") or 10), SEARCH_MAX)))
+        return {"place": spot.name, "items": [dict(view(i), km=d) for i, d in found]}
     if name == "search_meaning" and meanings is not None:
         _check_filters(args)
         [vector] = await meanings.vectors([str(args.get("text") or "")], query=True)

@@ -98,6 +98,19 @@ class ListenerTest(unittest.IsolatedAsyncioTestCase):
             extract = await self.listener.listen(self.media / "colors.mp4", video=True)
         self.assertEqual(len(extract.images), 2)
 
+    async def test_a_big_photo_is_shrunk_for_claude_and_something_else_is_not(self):
+        big = self.dir / "grande.png"
+        ffmpeg("-f", "lavfi", "-i", "testsrc=size=4000x3000", "-frames:v", "1", str(big))
+        small = await self.listener.picture(big)
+        self.assertEqual(small[:2], b"\xff\xd8")  # un JPEG
+        (self.dir / "piccola.jpg").write_bytes(small)
+        probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=width,height",
+                                "-of", "csv=p=0", str(self.dir / "piccola.jpg")], capture_output=True, text=True)
+        self.assertEqual(probe.stdout.strip(), "1568,1176")
+        (self.dir / "rotta.heic").write_bytes(b"non sono una foto")
+        self.assertIsNone(await self.listener.picture(self.dir / "rotta.heic"))
+        self.assertEqual(sorted(p.name for p in self.dir.glob("picture*")), [])  # niente resta in giro
+
     async def test_silence_is_no_text(self):
         self.will({"text": " \n "})
         self.assertIsNone((await self.listener.listen(self.media / "voice.ogg")).text)

@@ -70,6 +70,7 @@ class Extract:
     complete: bool       # False quando manca una parte (l'audio di un video, per esempio)
     images: tuple = ()   # immagini viste alla fonte, come (tipo, byte): la copertina di un video
     screen_text: str | None = None   # le scritte sui fotogrammi di un video, lette in locale (tesseract)
+    shot: object = None  # di una foto arrivata come file: dove e quando è stata scattata (photos.Shot)
 
 
 async def public_address(host):
@@ -120,15 +121,16 @@ class Reader:
             return Extract(None, None, text or None, bool(text))
         raise ReadError(f"tipo di contenuto che non so leggere: {kind}", permanent=True)
 
-    async def get_json(self, url, user_agent=None):
-        """Un oggetto JSON da un servizio pubblico (le schede delle opere), o ReadError. Un
-        servizio può chiedere di presentarsi con un User-Agent che dica chi chiama (user_agent)."""
+    async def get_json(self, url, user_agent=None, kind=dict):
+        """Un oggetto JSON da un servizio pubblico (le schede delle opere, i luoghi), o ReadError;
+        kind=list per un servizio che risponde con un elenco. Un servizio può chiedere di
+        presentarsi con un User-Agent che dica chi chiama (user_agent)."""
         _, _, body = await self._get(url, headers={"user-agent": user_agent} if user_agent else None)
         try:
             data = json.loads(body)
         except ValueError:
             data = None
-        if not isinstance(data, dict):
+        if not isinstance(data, kind):
             raise ReadError("risposta JSON non valida")
         return data
 

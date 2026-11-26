@@ -17,6 +17,7 @@ from sazed_agent.coppermind import Coppermind, Draft, connect
 from sazed_agent.documents import Documents
 from sazed_agent.journal import Journal
 from sazed_agent.lanes import Processor, _parts, lane_for
+from sazed_agent.places import Place
 from sazed_agent.meaning import MeaningError
 from sazed_agent.reader import Extract, Reader, ReadError
 from sazed_agent.telegram import Telegram, TelegramError
@@ -24,6 +25,7 @@ from tests import fake_claude
 from tests.fake_claude import interpretation, tool
 from tests.fake_telegram import TOKEN, FakeTelegram, url_entities
 from tests.fake_web import FakeWeb, allow_all
+from tests.test_photos import exif, heic, jpeg
 from tests.fake_meanings import FakeMeanings
 from tests.files import pdf
 
@@ -49,10 +51,30 @@ class FakeListener:
     def __init__(self, text="comprare il riso", frames=(), delay=0):
         self.text, self.frames, self.delay, self.heard = text, frames, delay, []
 
+    async def picture(self, path):
+        """Una foto rimpicciolita: qui, un JPEG finto."""
+        self.heard.append((Path(path).read_bytes(), "foto", Path(path)))
+        return b"\xff\xd8piccola"
+
     async def listen(self, path, video=False):
         self.heard.append((Path(path).read_bytes(), video, Path(path)))
         await asyncio.sleep(self.delay)
         return Extract(None, None, self.text, True, self.frames)
+
+
+class FakePlaces:
+    """Un finto Nominatim: annota che cosa gli si chiede; ogni luogo detto è in Sicilia."""
+
+    def __init__(self, known=True):
+        self.known, self.asked = known, []
+
+    async def search(self, text, language):
+        self.asked.append(("search", text, language))
+        return Place(f"{text}, Sicilia, Italia", 37.0755, 15.2866) if self.known else None
+
+    async def reverse(self, latitude, longitude, language):
+        self.asked.append(("reverse", latitude, longitude, language))
+        return Place("Ortigia, Siracusa, Sicilia, Italia", 37.06, 15.29)
 
 
 class FakeVideos:
@@ -116,7 +138,8 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
         self.stop = asyncio.Event()
 
     def processor(self, token=TOKEN, delays=(0.05, 0.1), claude=None, reads=False, read_wait=5.0, listener=None,
-                  videos=None, listen_wait=5.0, documents=None, lookup=None, big_files=None, meanings=None):
+                  videos=None, listen_wait=5.0, documents=None, lookup=None, big_files=None, meanings=None,
+                  places=None):
         reader = None
         if reads:
             reader = Reader(transport=self.web.transport, allow=allow_all)
@@ -125,7 +148,7 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
                          Reactions("👍", "😢", "🤷"), delays, typing_interval=0.05, idle_wait=5.0,
                          config_pause=30.0, memory=self.memory, claude=claude, reader=reader, read_wait=read_wait,
                          listener=listener, videos=videos, listen_wait=listen_wait, documents=documents,
-                         lookup=lookup, big_files=big_files, meanings=meanings)
+                         lookup=lookup, big_files=big_files, meanings=meanings, places=places)
 
     def with_claude(self, key=fake_claude.KEY, **options):
         """Un finto Claude, e il processore che lo usa."""
@@ -511,6 +534,52 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.telegram.downloads, ["p"])  # la più grande
         [image] = fake_claude.images(self.claude.of("describe")[0])
         self.assertEqual(image["source"]["data"], "/9hmb3Rv")
+
+    async def test_a_photo_sent_as_a_file_says_where_and_when_it_was_taken(self):
+        places = FakePlaces()
+        p = self.with_claude(places=places, documents=Documents())
+        self.claude.on("describe", lambda m: fake_claude.description("photo", "Un vicolo", ["vicolo"]))
+        photo = jpeg(exif(37.0601, 15.2932, "2026:08:12 18:30:05", "+02:00"))
+        await self.handle(self.document(1, photo, "IMG_2041.jpg", "image/jpeg"), processor=p)
+        await self.until(lambda: self.items()[0].place is not None)
+        [item] = self.items()
+        self.assertEqual((item.title, item.place, item.latitude, item.place_source),
+                         ("Un vicolo", "Ortigia, Siracusa, Sicilia, Italia", 37.0601, "photo"))  # la posizione esatta resta
+        self.assertEqual(time.strftime("%Y-%m-%d", time.localtime(item.taken_at)), "2026-08-12")
+        self.assertEqual(places.asked, [("reverse", 37.0601, 15.2932, "it")])
+        self.assertEqual(len(fake_claude.images(self.claude.of("describe")[0])), 1)  # e Claude l'ha guardata
+
+    async def test_an_iphone_photo_is_shrunk_for_claude_and_still_has_its_place(self):
+        listener = FakeListener()
+        p = self.with_claude(places=FakePlaces(), listener=listener, documents=Documents())
+        self.claude.on("describe", lambda m: fake_claude.description("photo", "Il duomo", ["duomo"]))
+        await self.handle(self.document(1, heic(exif(37.0601, 15.2932, "2026:08:12 18:30:05")), "IMG_2042.HEIC",
+                                        "image/heic"), processor=p)
+        await self.until(lambda: self.items()[0].place is not None)
+        [image] = fake_claude.images(self.claude.of("describe")[0])
+        self.assertEqual((image["source"]["media_type"], self.items()[0].latitude), ("image/jpeg", 37.0601))
+        self.assertEqual([what for _, what, _ in listener.heard], ["foto"])
+
+    async def test_the_place_said_in_a_reply_goes_to_the_photo(self):
+        self.telegram.file("p", b"\xff\xd8foto")  # mandata come foto: Telegram le ha tolto i dati
+        places = FakePlaces()
+        p = self.with_claude(places=places)
+        self.claude.on("describe", lambda m: fake_claude.description("photo", "Un vino", ["vino"]))
+        self.claude.on("interpret", lambda m: interpretation(
+            comment=m["current"]["words"], comment_on=[m["conversation"][-1]["items"][0]["id"]],
+            taken=[(m["conversation"][-1]["items"][0]["id"], "Siracusa", "2026-08-12")])
+            if m["current"]["words"] else interpretation())
+        await self.handle(update(1, photo=[{"file_id": "p", "file_unique_id": "P"}]),
+                          update(2, "Questa foto è stata scattata a Siracusa il 12 agosto",
+                                 reply_to_message={"message_id": 10}), processor=p)
+        await self.until(lambda: self.items()[0].place is not None)
+        [item] = self.items()
+        self.assertEqual((item.place, item.latitude, item.place_source, item.note),
+                         ("Siracusa, Sicilia, Italia", 37.0755, "words",
+                          "Questa foto è stata scattata a Siracusa il 12 agosto"))
+        self.assertEqual(time.strftime("%Y-%m-%d %H", time.localtime(item.taken_at)), "2026-08-12 12")
+        self.assertEqual(places.asked, [("search", "Siracusa", "it")])
+        self.assertIn("today", self.claude.messages("interpret")[-1])
 
     # --- documenti: le prime pagine, una scheda, tutto il testo se richiesto ---
 

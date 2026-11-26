@@ -55,6 +55,7 @@ from . import intake
 from .claude import ClaudeError, Interpretation, view
 from .coppermind import FILES, Coppermind, Draft, parse_link, unique
 from .meaning import MeaningError, card
+from .photos import shot as photo_shot
 from .messages import BALANCE_COMMANDS, STATUS_COMMANDS, language_for, messages_for
 from .reader import IMAGE_TYPES, MAX_IMAGE, Extract, ReadError
 from .telegram import FILE_MAX, TelegramError
@@ -97,6 +98,11 @@ def _cursor(text):
     return None
 
 
+def _noon(day):
+    """Mezzogiorno, ora locale, di un giorno AAAA-MM-GG: dentro quel giorno qualunque sia il fuso."""
+    return int(time.mktime(time.strptime(f"{day} 12:00", "%Y-%m-%d %H:%M"))) if day else None
+
+
 def _parts(text, limit=None):
     """Il testo in messaggi che Telegram accetta (TEXT_LIMIT, contati come li conta lui, in UTF-16):
     si taglia a fine paragrafo, o a fine riga, o fra due parole, e solo se non c'è altro modo nel
@@ -137,12 +143,14 @@ class Processor:
     def __init__(self, journal, telegram, bot_name, language, reactions, retry_delays,
                  typing_interval=4.0, idle_wait=60.0, config_pause=60.0, clock=time.time, memory=None,
                  claude=None, reader=None, read_wait=READ_WAIT, listener=None, videos=None,
-                 listen_wait=LISTEN_WAIT, documents=None, lookup=None, big_files=None, meanings=None):
+                 listen_wait=LISTEN_WAIT, documents=None, lookup=None, big_files=None, meanings=None,
+                 places=None):
         self.journal, self.telegram = journal, telegram
         self.memory = memory or Coppermind(journal.db, clock)  # nello stesso database del registro
         self.claude = claude  # senza, le parole accompagnano i link o sono una nota, e nulla si descrive
         self.reader = reader  # senza, i link non si leggono
         self.listener = listener  # senza, vocali, audio e video non si ascoltano
+        self.places = places  # senza, i luoghi detti dall'utente restano da cercare, e non si cerca "vicino a"
         self.videos = videos  # senza, dei video di YouTube resta l'anteprima
         self.documents = documents  # senza, i documenti non si leggono
         self.lookup = lookup  # senza, di un libro senza abstract resta ciò che dicono le prime pagine
@@ -154,7 +162,8 @@ class Processor:
         self.retry_delays, self.typing_interval, self.idle_wait = retry_delays, typing_interval, idle_wait
         self.config_pause = config_pause  # attesa dopo un token rifiutato, senza contare tentativi
         self.clock, self.read_wait, self.listen_wait = clock, read_wait, listen_wait
-        self.wake = {lane: asyncio.Event() for lane in ("commands", "intake", "answers", "reading", "meaning")}
+        self.wake = {lane: asyncio.Event() for lane in ("commands", "intake", "answers", "reading", "meaning",
+                                                         "places")}
         self.watched = set()  # i reel di cui, nella lettura in corso, il video è già arrivato
 
     def notify(self):
@@ -164,7 +173,8 @@ class Processor:
 
     async def run(self, stop):
         await asyncio.gather(self._lane("commands", stop), self._lane("intake", stop),
-                             self._lane("answers", stop), self._reading(stop), self._meaning(stop))
+                             self._lane("answers", stop), self._reading(stop), self._meaning(stop),
+                             self._placing(stop))
 
     async def _lane(self, lane, stop):
         pick, handle = {"commands": (self._next_command, self._command),
@@ -277,6 +287,8 @@ class Processor:
             # anche senza commento: dopo una modifica, il commento che c'era non vale più
             self.memory.comment(entry.chat_id, entry.message_id, self._sent_at(entry, reading), meaning.comment,
                                 [i for i in meaning.comment_on if i not in mine])
+            for item_id, place, day in meaning.taken:  # dove e quando, come lo dice l'utente (R8)
+                self.memory.words_place(item_id, place, _noon(day))
             for item_id in meaning.read_in_full:  # la domanda che lo chiede aspetta la lettura
                 self.memory.read_in_full(item_id)
             self.journal.advance(entry.update_id, "saved")
@@ -329,7 +341,8 @@ class Processor:
         if self.claude is None:
             return Interpretation.plain(reading.words, [i.id for i in items])
         meaning = await self.claude.interpret(self._thread(entry, reading), reading.words, items,
-                                              self._language(entry.update), reading.reply_to, spoken)
+                                              self._language(entry.update), reading.reply_to, spoken,
+                                              today=time.strftime("%Y-%m-%d", time.localtime(self.clock())))
         log.info("elemento %s: per Claude %s", entry.update_id, _summary(meaning))
         return self._named(meaning)
 
@@ -471,7 +484,7 @@ class Processor:
         async with self._typing(entry.chat_id):
             answer = await self.claude.answer(self._thread(entry, reading), meaning.question, about,
                                               self._language(entry.update), self.memory, today, bool(meaning.spoken),
-                                              self.meanings)
+                                              self.meanings, self.places)
         if answer is None:
             return t["no_answer"], ()
         return answer.text or t["here_it_is"](len(answer.send_back)), answer.send_back
@@ -585,6 +598,13 @@ class Processor:
             return
         log.info("elemento %s letto (%s)%s", item.id, "completo" if extract.complete else "in parte",
                  "" if d else ", senza descrizione")
+        found = extract.shot
+        if found and self.memory.photo_place(item.id, found.latitude, found.longitude, found.taken_at,
+                                             reading=item.reading):
+            log.info("elemento %s: dai dati della foto, %s", item.id,
+                     " e ".join(w for w, ok in (("il luogo", found.latitude is not None),
+                                                ("il momento dello scatto", found.taken_at is not None)) if ok))
+            self.wake["places"].set()
         read_something = extract.text or extract.title or extract.images or extract.screen_text
         if item.source not in NOTES and (not read_something or d is not None and not d.useful):
             await self._say_unknown(item, "unknown")  # non si è letto nulla, o nulla che dica qualcosa
@@ -659,6 +679,36 @@ class Processor:
         self.wake["meaning"].set()
 
     # --- significati ---
+
+    async def _placing(self, stop):
+        """I luoghi da chiedere a Nominatim, uno alla volta (places ne fa al più uno al secondo): il
+        nome completo del luogo detto dall'utente, o il nome del posto alle coordinate di una foto.
+        Se Nominatim non risponde si riprova più tardi; finite le attese, il luogo resta come
+        l'utente l'ha detto. Nei log mai il luogo."""
+        while self.places is not None and not stop.is_set():
+            self.wake["places"].clear()
+            job = self.memory.next_place()
+            if job is None:
+                await self._sleep("places", stop, self.memory.next_placing())
+                continue
+            item = self.memory.get(job.item_id)
+            language = self._item_language(item) if item else "en"
+            try:
+                place = await (self.places.search(job.query, language) if job.source == "words"
+                               else self.places.reverse(job.latitude, job.longitude, language))
+            except Exception as err:  # anche un difetto nel codice: la corsia va avanti
+                if not isinstance(err, ReadError):
+                    log.exception("luogo dell'elemento %s: errore inatteso", job.item_id)
+                self.memory.place_failed(job, self.retry_delays)
+                log.warning("luogo dell'elemento %s: Nominatim non ha risposto (%s)", job.item_id, type(err).__name__)
+                continue
+            if place is None:
+                self.memory.place_unknown(job)
+                log.info("elemento %s: luogo che OpenStreetMap non conosce, resta come detto", job.item_id)
+            elif self.memory.place_found(job, place.name, place.latitude, place.longitude):
+                log.info("elemento %s: luogo trovato (%s)", job.item_id,
+                         "dalle parole" if job.source == "words" else "dalle coordinate della foto")
+            self.wake["meaning"].set()
 
     async def _meaning(self, stop):
         """I vettori degli elementi letti o cambiati, a gruppi. Se llama-server non risponde, si
@@ -742,13 +792,23 @@ class Processor:
         with tempfile.TemporaryDirectory(prefix="sazed-") as work:
             path = Path(work) / "file"
             await self._download(item, media, path, big)
-            if item.source in PICTURES or (item.source in PAPERS and mime in IMAGE_TYPES and self.claude
-                                           and path.stat().st_size <= MAX_IMAGE):
-                return Extract(None, None, None, True, ((mime or "image/jpeg", path.read_bytes()),))
+            if item.source in PICTURES or (item.source in PAPERS and mime.startswith("image/")):
+                return await self._read_picture(path, mime or "image/jpeg")
             if item.source in PAPERS and not (mime.startswith(("audio/", "video/")) and self.listener):
                 return await self.documents.read(path, media.get("file_name"), mime, full=item.read_full)
             return await self.listener.listen(path, video=item.source in ("video", "video_note")
                                               or mime.startswith("video/"))
+
+    async def _read_picture(self, path, mime):
+        """Una foto: Claude la guarda (rimpicciolita da ffmpeg se è troppo grande, o in un formato
+        che l'API non accetta, come l'HEIC dell'iPhone), e dai suoi dati, se è arrivata come file, si
+        sa dove e quando è stata scattata (R8)."""
+        data = path.read_bytes()
+        image = (mime, data) if mime in IMAGE_TYPES and len(data) <= MAX_IMAGE else None
+        if image is None and self.listener is not None:
+            small = await self.listener.picture(path)
+            image = ("image/jpeg", small) if small else None
+        return Extract(None, None, None, True, (image,) if image else (), shot=photo_shot(data))
 
     async def _download(self, item, media, path, big):
         """Il file da Telegram: con l'API dei bot fino a 20 MB, oltre via MTProto (R7). Anche un

@@ -31,8 +31,9 @@ descrizione dal contenuto. Le parole dette in un vocale valgono come quelle scri
 fatta a voce ha la sua risposta. Documenti (PDF, EPUB, DOCX, ODT, testo) letti in parte come vuole
 R9, con le schede di Open Library, Crossref e Wikipedia per le opere pubblicate senza abstract, e
 letti tutti solo su richiesta. I file chiesti tornano in chat (R6); i file oltre i 20 MB si
-scaricano via MTProto, quattro parti insieme (R7). Passo 4.3 completato; R8 (foto con EXIF)
-rimandato. Ricerca per significato con Qwen3-Embedding-0.6B e `llama-server` di apt.
+scaricano via MTProto, quattro parti insieme (R7). Passo 4.3 completato. Ricerca per significato
+con Qwen3-Embedding-0.6B e `llama-server` di apt. R8 (22 novembre 2026): luogo e giorno delle foto
+dai dati EXIF e dalle parole dell'utente, con Nominatim.
 
 ## Struttura
 
@@ -55,6 +56,11 @@ rimandato. Ricerca per significato con Qwen3-Embedding-0.6B e `llama-server` di 
   richiesta; PDF con poppler, EPUB, DOCX e ODT con la libreria standard e limiti sugli archivi
 - `sazed_agent/reader.py`: si connette all'indirizzo che `public_address` ha controllato, non al
   nome (DNS rebinding), con il nome nell'header Host e nel nome TLS; nessun riuso delle connessioni
+- `sazed_agent/photos.py`: luogo e momento dello scatto dall'EXIF di un JPEG o di un HEIC, in
+  Python puro; mai un errore, al più nulla
+- `sazed_agent/places.py`: Nominatim (OpenStreetMap): dal luogo detto al nome completo con le
+  coordinate, dalle coordinate al nome del posto; una richiesta alla volta, al più una al secondo,
+  risposte conservate in coppermind (`geocodes`)
 - `sazed_agent/lookup.py`: le schede delle opere pubblicate da fonti libere (Open Library,
   Crossref, Wikipedia), con uno User-Agent che dice chi chiama: una voce di Wikipedia solo se il
   titolo è quello dell'opera, un titolo sentito male ritrovato fra le opere del suo autore. Si
@@ -213,7 +219,12 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
   in rete solo per opere pubblicate senza abstract, mai per documenti personali, e solo da fonti
   libere e gratuite: la ricerca web di Claude è a pagamento e l'utente non la vuole.
 - Backup del database a caldo con l'API di backup di SQLite, mai copiando il file in uso.
-- Nominatim: al massimo una richiesta al secondo, con un User-Agent esplicito.
+- Nominatim: al massimo una richiesta al secondo, con un User-Agent esplicito, e risposte
+  conservate (`geocodes`) invece di richiederle; nei log mai il luogo.
+- Luoghi (R8): le parole dell'utente valgono più dei dati della foto (`place_source` "words" su
+  "photo"), e parole nuove sostituiscono le vecchie; i luoghi da cercare stanno in `places_todo` e
+  li fa la corsia dei luoghi, con il risultato scritto solo se in coda c'è ancora lo stesso lavoro.
+  I filtri per data guardano il giorno dello scatto quando c'è (`taken_at`).
 - Il repository è pubblico: niente che permetta di raggiungere un'istanza (indirizzo del
   Worker, username del bot, ID utente, account, percorsi della macchina) nei file tracciati,
   nei test o nei commit. I valori dell'istanza stanno in file esclusi da git. Il nome

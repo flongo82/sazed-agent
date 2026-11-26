@@ -65,6 +65,13 @@ sources that cannot be recovered; with something to retry, it offers Retry all, 
 which replies to each with its own Retry button, ten at a time from the most recent: tap the
 quote and the chat jumps to the message.
 
+**Knows where and when photos were taken.** Send a photo as a file and its data (EXIF, from
+JPEG or an iPhone's HEIC) give the place and the moment it was taken; sent as a photo, Telegram
+removes them, so just say where it was, with the photo or later in reply to it ("taken in Syracuse
+on 12 August"). Your words count more than the photo's data. Places are looked up in
+OpenStreetMap's Nominatim, at most once a second and never twice, so they get their town, region
+and country: "photos in Sicily", "near Catania" or "where was I on 12 August?" find them.
+
 **Answers questions** in the chat, looking into coppermind with read-only tools: exact
 filters and words, meaning (so "desserts that need no oven" finds a tiramisù, even saved with
 other words or in another language), one item with its text, the passages of a long text. Ask for a file you
@@ -74,7 +81,7 @@ back into the chat.
 ## Status
 
 Working end to end with `sazed-bot`, and it can run as a service of your user, with a daily copy
-of the catalogue. Not there yet: the place and date of photos (EXIF).
+of the catalogue, and the place and date of photos.
 
 ## Getting started
 
@@ -154,14 +161,16 @@ stop it here first, then copy this folder with its `data/` and `secrets/`.
 | Documents | poppler for PDFs (the first page as an image, for scans); EPUB, DOCX and ODT with Python's standard library, with limits against archives that unroll beyond measure |
 | Large files | MTProto (Telethon) with the bot's token, up to 2 GB, four pieces at a time |
 | coppermind | A single SQLite file, shared with the journal so that saving an item and moving its message forward are one transaction: exact filters and full-text search (FTS5). The words of each message about an item are kept apart, so editing a message changes only its own words; item numbers are never reused, and a reading that something newer has overtaken writes nothing |
+| Places | EXIF of photos sent as files read in pure Python (JPEG, HEIC); places named in your words, through Claude; Nominatim at most once a second, answers kept in coppermind; place in the text index and in the card for meaning, dates of photos taken by the day they were taken, and a `search_near` tool for distances. A photo too big for Claude, or in HEIC, is shrunk by ffmpeg |
 | Meaning | One vector per item from its card (title, authors, topics, summary, note, the beginning of what was read), computed by Qwen3-Embedding-0.6B in `llama-server` on the processor, at low priority, over a private UNIX socket; the server starts when needed and stops after ten idle minutes; compared with numpy |
 
 Only links, metadata and extracted text are kept: the sources stay where they are, and your
 files stay in the Telegram chat. Downloaded files live in a temporary folder that disappears
 right after they are read. What goes to the Claude API is the text of your messages and what
 was read; titles and authors of published works (of your documents, or named in your notes) go
-to the free catalogues; the daily copies of the catalogue go to the folder you choose; nothing
-else leaves your computer.
+to the free catalogues; the places you name and the coordinates of your photos go to
+OpenStreetMap's Nominatim; the daily copies of the catalogue go to the folder you choose; nothing
+else leaves your computer. Place data © OpenStreetMap contributors, under the ODbL.
 
 The daily copy (`scripts/backup.py`, run by a timer of your user) is taken with SQLite's backup
 API while the agent runs, checked, compressed and moved into the folder in one step, readable

@@ -25,6 +25,7 @@ from .lanes import Processor, lane_for
 from .link import Replaced, WorkerLink, agent_url
 from .listener import Listener
 from .lookup import Lookup
+from .places import Places
 from .meaning import Meanings
 from .mtproto import BigFiles
 from .reader import Reader
@@ -97,14 +98,14 @@ def run(config_path):
     with single_instance(config.data_dir / "agent.lock"):
         journal = Journal(config.journal_path)
         try:
-            listener, reader = listener_for(config), Reader()
+            listener, reader, memory = listener_for(config), Reader(), Coppermind(journal.db)
             processor = Processor(journal, Telegram(config.telegram_api_base, bot_token), config.bot_name,
                                   config.language, config.reactions, config.retry_delays,
-                                  memory=Coppermind(journal.db), claude=claude_for(config), reader=reader,
+                                  memory=memory, claude=claude_for(config), reader=reader,
                                   listener=listener, videos=Videos(listener, cookies=instagram_cookies(config)),
                                   documents=Documents(),
                                   lookup=Lookup(reader), big_files=big_files_for(config),
-                                  meanings=meanings_for(config))
+                                  meanings=meanings_for(config), places=Places(reader, memory))
             link = WorkerLink(url, agent_token, journal, lane_for, config.ping_interval,
                               config.pong_timeout, on_recorded=processor.notify)
             asyncio.run(serve(link, processor))
