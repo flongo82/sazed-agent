@@ -218,7 +218,13 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
   l'utente lo chiede (una richiesta è una domanda, che ha risposta a lettura finita). Le schede
   in rete solo per opere pubblicate senza abstract, mai per documenti personali, e solo da fonti
   libere e gratuite: la ricerca web di Claude è a pagamento e l'utente non la vuole.
-- Backup del database a caldo con l'API di backup di SQLite, mai copiando il file in uso.
+- Backup del database a caldo con l'API di backup di SQLite, mai copiando il file in uso. La
+  copia del timer aspetta due minuti (`ExecStartPre`): dopo un risveglio l'agente deve prima
+  ricollegarsi e salvare ciò che il Worker ha tenuto per lui.
+- Le parole mandate insieme a un link o a un file (anche il titolo che il pulsante Condividi
+  mette prima del link) sono un commento a quell'elemento, non una nota a sé. L'intenzione fra
+  gli argomenti (da leggere, da provare, da comprare) viene solo dalle parole dell'utente: di
+  una nota, scritta o detta, o della nota di un elemento; mai indovinata dal contenuto.
 - Nominatim: al massimo una richiesta al secondo, con un User-Agent esplicito, e risposte
   conservate (`geocodes`) invece di richiederle; nei log mai il luogo.
 - Luoghi (R8): le parole dell'utente valgono più dei dati della foto (`place_source` "words" su

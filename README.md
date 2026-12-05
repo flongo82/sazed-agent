@@ -174,7 +174,9 @@ else leaves your computer. Place data © OpenStreetMap contributors, under the O
 
 The daily copy (`scripts/backup.py`, run by a timer of your user) is taken with SQLite's backup
 API while the agent runs, checked, compressed and moved into the folder in one step, readable
-only by you; the last 14 stay. To restore one, stop the agent, then
+only by you; the last 14 stay. Each copy waits two minutes after the timer fires: after the
+computer wakes up, the agent first reconnects and saves what the Worker kept for it meanwhile,
+so the copy has it too. To restore one, stop the agent, then
 `gunzip -c <copy> > data/coppermind.db`, remove `data/coppermind.db-wal` and `-shm`, and start it
 again.
 

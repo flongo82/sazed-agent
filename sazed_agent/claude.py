@@ -70,18 +70,22 @@ They are the person's words like the typed ones, and can hold a note, a comment,
 several.
 
 Return:
-- note: words to keep as a note of their own (a reminder, an idea, a list, a fact), copied \
-verbatim; null otherwise. With it, note_kind (recipe, article, book, video, note, photo, \
-document, other), note_title (at most 80 characters), note_topics (up to 8 short lowercase topics, among them what \
-the note is for, as the person would search for it: to read, to watch, to buy, to try, a reminder, an \
-idea) and \
+- note: words to keep as a note of their own (a reminder, an idea, a list, a fact) that are not \
+about the items of the message, copied verbatim; null otherwise. With it, note_kind (recipe, article, \
+book, video, note, photo, document, other), note_title (at most 80 characters), note_topics (up to 8 \
+short lowercase topics, among them what the note is for, as the person would search for it: to read, \
+to watch, to buy, to try, a reminder, an idea, written in the message's language like the other \
+topics) and \
 note_summary (one sentence, or null) to find it again, and note_names_works: true when the note \
 names published works (books, essays, articles, films, albums) by their title, to look up in public \
 catalogues; false otherwise.
 - comment: words that say something about items (what they are, why they matter, what to do \
 with them), copied verbatim; null otherwise. comment_on: the ids of those items, from the \
 current message or, when the words follow up on an earlier message (a comment sent right after \
-a link, or a reply to it), from that message.
+a link, or a reply to it), from that message. Words sent in the same message as a link or a file \
+are about it: its title or headline (the share button of an app or a site puts it before the \
+link), what it is, why it was sent, what to do with it. They are a comment on it, never a note of \
+their own, unless they clearly speak of something else.
 - taken: for photos and videos the words speak of (of the current message or an earlier one, by \
 id), where and when they were taken, when the words say it: place as the person names it (a \
 town, a landmark, an address), null if they do not say where; date as YYYY-MM-DD, null if they \
@@ -136,7 +140,8 @@ article; a contract, a bill or a form is a document;
 - title: at most 80 characters, in the write_in language, the content's own title when it has a good one;
 - topics: up to 8 short lowercase topics to find it again; for a recipe, its main ingredients; for \
 a note, also what it is for, as the owner would search for it (to read, to watch, to buy, to try, a \
-reminder, an idea); \
+reminder, an idea); for anything else, what to do with it (to read, to try, to buy, to save, a \
+reminder) only when the owner's note says it, never guessed from the content; \
 never the name of the platform or the site;
 - summary: one or two sentences in the write_in language on what it is about; null if the content says too little (the \
 title page of a book, for example). For a document read in full (partial false), a short \
