@@ -22,7 +22,10 @@ is the Keeper's mind; coppermind, what it keeps.
 about what you keep. Each link becomes an item, with its platform and site; short links
 (share.google, bit.ly…) are followed to their true address first. Photos, videos, voice
 messages and documents stay in the Telegram chat, and coppermind points back to their message.
-The same link or file sent twice stays one item; an edited message updates its items.
+The same link or file sent twice stays one item; an edited message updates its items. Only
+the latest version of a message writes and answers: an attempt left over from an older version
+writes nothing, and an edited question is answered once, as it reads now (not again, if an
+earlier version already had its answer).
 
 **Understands your words in the conversation.** Claude reads each message with the recent
 conversation and tells what the words are for: a note, a comment on something you sent (in
@@ -69,7 +72,9 @@ quote and the chat jumps to the message.
 **Knows where and when photos were taken.** Send a photo as a file and its data (EXIF, from
 JPEG or an iPhone's HEIC) give the place and the moment it was taken; sent as a photo, Telegram
 removes them, so just say where it was, with the photo or later in reply to it ("taken in Syracuse
-on 12 August"). Your words count more than the photo's data. Places are looked up in
+on 12 August"). Your words count more than the photo's data, and each message keeps what it
+said: edit the words away and the place goes back to what an earlier message said, or to the
+photo's own data, or to nothing. Places are looked up in
 OpenStreetMap's Nominatim, at most once a second and never twice, so they get their town, region
 and country: "photos in Sicily", "near Catania" or "where was I on 12 August?" find them.
 
@@ -155,14 +160,14 @@ stop it here first, then copy this folder with its `data/` and `secrets/`.
 | Part | How |
 |---|---|
 | Connection | WebSocket client towards `sazed-bot`: backlog on start, periodic `ping`, `ack` once a message is safely in the local journal; reconnects by itself after a dropped connection or a sleep |
-| Reliability | Every message goes through persistent states (received, read, saved, answered, done, or failed), and every item through its own reading state, with limited retries; one broken item never blocks the others, and questions never wait behind a long reading |
+| Reliability | Every message goes through persistent states (received, read, saved, answered, done, or failed), and every item through its own reading state, with limited retries; one broken item never blocks the others, and questions never wait behind a long reading. If a lane stops, the agent disconnects at once and exits with an error, so the service restarts it: the Worker keeps the messages it could not deliver |
 | Agent | The code saves, the model interprets: Claude says what your words are for and describes what was read, as structured data that the code checks and writes; to answer, it has read-only tools on coppermind and the recent conversation. Haiku interprets and answers, Sonnet writes the cards; each stands in for the other when an answer cannot be used |
 | Links | Short links followed; pages read with Python's HTML parser; public previews (oEmbed) for Instagram, TikTok and YouTube; yt-dlp for YouTube; only public hosts, at most 5 MB, never an address inside your home network: the connection goes to the address that was checked, with the name kept for TLS |
 | Audio and video | ffmpeg for the audio and a few frames, whisper.cpp on the processor at low priority, the first half hour at most |
 | Documents | poppler for PDFs (the first page as an image, for scans); EPUB, DOCX and ODT with Python's standard library, with limits against archives that unroll beyond measure |
 | Large files | MTProto (Telethon) with the bot's token, up to 2 GB, four pieces at a time |
 | coppermind | A single SQLite file, shared with the journal so that saving an item and moving its message forward are one transaction: exact filters and full-text search (FTS5). The words of each message about an item are kept apart, so editing a message changes only its own words; item numbers are never reused, and a reading that something newer has overtaken writes nothing |
-| Places | EXIF of photos sent as files read in pure Python (JPEG, HEIC); places named in your words, through Claude; Nominatim at most once a second, answers kept in coppermind; place in the text index and in the card for meaning, dates of photos taken by the day they were taken, and a `search_near` tool for distances. A photo too big for Claude, or in HEIC, is shrunk by ffmpeg |
+| Places | EXIF of photos sent as files read in pure Python (JPEG, HEIC); places named in your words, through Claude; Nominatim at most once a second, answers kept in coppermind; place in the text index and in the card for meaning, dates of photos taken by the day they were taken, and a `search_near` tool for distances. A photo too big for Claude, or in HEIC, is shrunk by ffmpeg; a photo is never read whole into memory (at most what Claude accepts, and for the EXIF its first megabyte, plus one more for an HEIC's Exif item) |
 | Meaning | One vector per item from its card (title, authors, topics, summary, note, the beginning of what was read), computed by Qwen3-Embedding-0.6B in `llama-server` on the processor, at low priority, over a private UNIX socket; the server starts when needed and stops after ten idle minutes; compared with numpy |
 
 Only links, metadata and extracted text are kept: the sources stay where they are, and your
@@ -175,7 +180,8 @@ else leaves your computer. Place data © OpenStreetMap contributors, under the O
 
 The daily copy (`scripts/backup.py`, run by a timer of your user) is taken with SQLite's backup
 API while the agent runs, checked, compressed and moved into the folder in one step, readable
-only by you; the last 14 stay. Each copy waits two minutes after the timer fires: after the
+only by you; on another disk it goes through a hidden file with a name of its own, private from
+the start and removed if the copy fails. The last 14 stay. Each copy waits two minutes after the timer fires: after the
 computer wakes up, the agent first reconnects and saves what the Worker kept for it meanwhile,
 so the copy has it too. To restore one, stop the agent, then
 `gunzip -c <copy> > data/coppermind.db`, remove `data/coppermind.db-wal` and `-shm`, and start it

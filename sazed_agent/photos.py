@@ -17,6 +17,8 @@ EXIF_IFD, GPS_IFD = 0x8769, 0x8825
 DATE_TIME, DATE_TIME_ORIGINAL, OFFSET_TIME_ORIGINAL = 0x0132, 0x9003, 0x9011
 LAT_REF, LAT, LON_REF, LON = 1, 2, 3, 4
 MAX_ENTRIES = 512
+HEAD = 1 << 20      # dal file si legge solo l'inizio: l'EXIF di un JPEG sta nei primi 64 KB, il box meta
+MAX_EXIF = 1 << 20  # di un HEIC subito dopo ftyp; l'elemento Exif di un HEIC, ovunque sia, al più un MB
 
 
 @dataclass(frozen=True)
@@ -26,10 +28,24 @@ class Shot:
     taken_at: int | None = None   # istante Unix; senza fuso nei dati, l'ora è quella del computer
 
 
-def shot(data):
-    """Il luogo e il momento dello scatto di una foto (i suoi byte), o None se non li dice."""
+def shot_of(path):
+    """Come shot, da un file, senza mai leggerlo tutto: l'inizio e, di un HEIC, il pezzo con l'EXIF."""
     try:
-        tiff = _jpeg_exif(data) if data[:2] == b"\xff\xd8" else _heif_exif(data) if data[4:8] == b"ftyp" else None
+        with open(path, "rb") as file:
+            def fetch(start, length):
+                file.seek(start)
+                return file.read(min(length, MAX_EXIF))
+            return shot(file.read(HEAD), fetch)
+    except OSError:
+        return None
+
+
+def shot(data, fetch=None):
+    """Il luogo e il momento dello scatto di una foto (i suoi byte, o l'inizio con fetch(inizio,
+    lunghezza) per il resto), o None se non li dice."""
+    try:
+        tiff = (_jpeg_exif(data) if data[:2] == b"\xff\xd8"
+                else _heif_exif(data, fetch) if data[4:8] == b"ftyp" else None)
         found = _from_tiff(tiff) if tiff else None
     except (struct.error, IndexError, ValueError, OverflowError, UnicodeError):
         return None
@@ -54,7 +70,7 @@ def _jpeg_exif(data):
     return None
 
 
-def _heif_exif(data):
+def _heif_exif(data, fetch=None):
     """Il TIFF dell'EXIF dentro un HEIC/HEIF: l'elemento di tipo "Exif" dal box meta (iinf dice
     quale, iloc dove sta)."""
     meta = next((body for kind, body in _boxes(data, 0, len(data)) if kind == b"meta"), None)
@@ -68,7 +84,9 @@ def _heif_exif(data):
     where = _location(data, *children[b"iloc"], item) if item is not None else None
     if where is None:
         return None
-    blob = data[where[0]:where[0] + where[1]]
+    start, length = where
+    blob = (data[start:start + length] if fetch is None or start + length <= len(data)
+            else fetch(start, length))
     offset = struct.unpack(">I", blob[:4])[0]  # dove inizia il TIFF, dopo questi 4 byte
     return blob[4 + offset:]
 

@@ -376,9 +376,19 @@ V6_FTS = (
     " VALUES (new.id, new.title, new.authors, new.topics, new.summary, new.note, new.content, new.url); END")
 
 
+def as_version_7(db):
+    """Riporta il catalogo com'era alla versione 7: senza luoghi e giorni per messaggio né i dati
+    della foto a parte."""
+    for statement in ("ALTER TABLE mentions DROP COLUMN place", "ALTER TABLE mentions DROP COLUMN day",
+                      "ALTER TABLE items DROP COLUMN shot_latitude", "ALTER TABLE items DROP COLUMN shot_longitude",
+                      "ALTER TABLE items DROP COLUMN shot_taken_at", "PRAGMA user_version = 7"):
+        db.execute(statement)
+
+
 def as_version_6(db):
     """Riporta il catalogo com'era alla versione 6: senza la provenienza dei luoghi, la loro coda
     per Nominatim, i risultati conservati e il luogo nell'indice del testo."""
+    as_version_7(db)
     for statement in ("DROP TRIGGER places_todo_delete", "DROP TABLE places_todo", "DROP TABLE geocodes",
                       "DROP TRIGGER items_fts_insert", "DROP TRIGGER items_fts_delete", "DROP TRIGGER items_fts_update",
                       "DROP TABLE items_fts", "ALTER TABLE items DROP COLUMN place_source", *V6_FTS,
@@ -458,7 +468,7 @@ class Versions(unittest.TestCase):
         journal.record(7, update(1), "acquisition")
         self.assertEqual(journal.db.execute("PRAGMA user_version").fetchone()[0], 0)
         Coppermind(journal.db)
-        self.assertEqual(journal.db.execute("PRAGMA user_version").fetchone()[0], 7)
+        self.assertEqual(journal.db.execute("PRAGMA user_version").fetchone()[0], 8)
         self.assertEqual(journal.get(1).state, "received")
         Coppermind(journal.db)  # una seconda apertura non cambia nulla
 
@@ -474,7 +484,7 @@ class Versions(unittest.TestCase):
             db.execute(f"ALTER TABLE items DROP COLUMN {column}")
         db.execute("PRAGMA user_version = 1")
         memory = Coppermind(db, clock=lambda: 100.0)
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 7)
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 8)
         item = memory.to_read(["link"])
         self.assertEqual((item.note, item.extraction, item.read_error), ("vecchio", "pending", None))
 
@@ -486,7 +496,7 @@ class Versions(unittest.TestCase):
         memory.read_done(old.id, "partial", title="Il pozzo dell'ascensione")
         as_version_2(journal.db)
         memory = Coppermind(journal.db, clock=lambda: 100.0)
-        self.assertEqual(journal.db.execute("PRAGMA user_version").fetchone()[0], 7)
+        self.assertEqual(journal.db.execute("PRAGMA user_version").fetchone()[0], 8)
         self.assertEqual(memory.search("pozzo").total, 1)  # l'indice ricostruito trova ciò che c'era
         memory.read_done(old.id, "partial", authors=["Brandon Sanderson"])
         self.assertEqual([i.id for i in memory.search("sanderson").items], [old.id])
@@ -499,7 +509,7 @@ class Versions(unittest.TestCase):
         [note] = [o.item for o in memory.save(42, 10, 1, [Draft("note", note="riso")])]
         as_version_3(journal.db)
         memory = Coppermind(journal.db, clock=lambda: 100.0)
-        self.assertEqual(journal.db.execute("PRAGMA user_version").fetchone()[0], 7)
+        self.assertEqual(journal.db.execute("PRAGMA user_version").fetchone()[0], 8)
         self.assertEqual([i.id for i in memory.to_mean("modello")], [note.id])
 
     def test_a_catalogue_of_version_4_learns_which_readings_to_retry(self):
@@ -510,7 +520,7 @@ class Versions(unittest.TestCase):
         memory.read_failed(link.id, "HTTP 503", (), final="failed")
         as_version_4(journal.db)
         memory = Coppermind(journal.db, clock=lambda: 100.0)
-        self.assertEqual(journal.db.execute("PRAGMA user_version").fetchone()[0], 7)
+        self.assertEqual(journal.db.execute("PRAGMA user_version").fetchone()[0], 8)
         self.assertEqual(memory.readings(42), {"retry": 0, "lost": 1})  # di prima: non si sa, non si riprova
 
     def test_a_catalogue_of_version_5_learns_mentions_and_never_reuses_numbers(self):
@@ -521,7 +531,7 @@ class Versions(unittest.TestCase):
         [b] = [o.item for o in memory.save(42, 11, 2, [Draft("link", url="https://example.com/b")])]
         as_version_5(journal.db)
         memory = Coppermind(journal.db, clock=lambda: 100.0)
-        self.assertEqual(journal.db.execute("PRAGMA user_version").fetchone()[0], 7)
+        self.assertEqual(journal.db.execute("PRAGMA user_version").fetchone()[0], 8)
         self.assertEqual((memory.get(a.id).note, memory.get(b.id).reading), ("da provare", 0))
         memory.save(42, 11, 2, [])  # B sparisce
         [c] = [o.item for o in memory.save(42, 12, 3, [Draft("link", url="https://example.com/c")])]
@@ -538,11 +548,25 @@ class Versions(unittest.TestCase):
         memory.read_done(photo.id, "complete", title="Il teatro greco")
         as_version_6(journal.db)
         memory = Coppermind(journal.db, clock=lambda: 100.0)
-        self.assertEqual(journal.db.execute("PRAGMA user_version").fetchone()[0], 7)
+        self.assertEqual(journal.db.execute("PRAGMA user_version").fetchone()[0], 8)
         self.assertEqual(memory.search("teatro").total, 1)  # l'indice rifatto trova ciò che c'era
-        memory.words_place(photo.id, "Siracusa")
+        memory.told(42, 20, 2, {photo.id: ("Siracusa", None)})
         memory.place_found(memory.next_place(), "Siracusa, Sicilia, Italia", 37.07, 15.29)
         self.assertEqual([i.id for i in memory.search("sicilia").items], [photo.id])
+
+    def test_a_catalogue_of_version_7_keeps_the_photo_data_apart(self):
+        journal = Journal(self.dir / "coppermind.db")
+        self.addCleanup(journal.close)
+        memory = Coppermind(journal.db, clock=lambda: 100.0)
+        [photo] = [o.item for o in memory.save(42, 10, 1, [Draft("photo", media={"file_unique_id": "P"})])]
+        memory.photo_place(photo.id, 37.0755, 15.2866, day(2026, 8, 12))
+        as_version_7(journal.db)
+        memory = Coppermind(journal.db, clock=lambda: 100.0)
+        self.assertEqual(journal.db.execute("PRAGMA user_version").fetchone()[0], 8)
+        memory.told(42, 20, 2, {photo.id: ("Roma", day(2026, 8, 13))})
+        memory.told(42, 20, 2, {})  # le parole tolte: torna ciò che la foto diceva prima della migrazione
+        item = memory.get(photo.id)
+        self.assertEqual((item.latitude, item.place_source, item.taken_at), (37.0755, "photo", day(2026, 8, 12)))
 
     def test_a_database_from_a_newer_version_is_refused(self):
         journal = Journal(self.dir / "coppermind.db")
@@ -556,6 +580,10 @@ class Places(Base):
     def photo(self, message_id=10, unique="P"):
         [out] = self.save(message_id, Draft("photo", media={"file_unique_id": unique}))
         return out.item
+
+    def say(self, item_id, place, when=None, message_id=20):
+        """L'utente dice dove (e quando) è stata scattata, con il messaggio message_id."""
+        return self.memory.told(42, message_id, day(2026, 11, 2) + message_id, {item_id: (place, when)})
 
     def test_the_photo_gives_the_spot_and_nominatim_its_name(self):
         photo = self.photo()
@@ -573,7 +601,7 @@ class Places(Base):
     def test_the_words_of_the_user_win_over_the_photo(self):
         photo = self.photo()
         self.memory.photo_place(photo.id, 37.0755, 15.2866, day(2026, 8, 12))
-        self.memory.words_place(photo.id, "Taormina", day(2026, 8, 13))
+        self.say(photo.id, "Taormina", day(2026, 8, 13))
         job = self.memory.next_place()
         self.assertEqual((job.source, job.query), ("words", "Taormina"))  # sostituisce il nome da cercare per la foto
         self.memory.place_found(job, "Taormina, Sicilia, Italia", 37.85, 15.29)
@@ -582,23 +610,75 @@ class Places(Base):
         self.assertEqual((item.place, item.latitude, item.taken_at, item.place_source),
                          ("Taormina, Sicilia, Italia", 37.85, day(2026, 8, 13), "words"))
         other = self.photo(11, "Q")  # le parole prima della lettura: le coordinate della foto non contano
-        self.memory.words_place(other.id, "Noto")
+        self.say(other.id, "Noto", message_id=21)
         self.memory.photo_place(other.id, 37.0755, 15.2866, day(2026, 8, 12))
         self.assertEqual((self.memory.get(other.id).latitude, self.memory.get(other.id).taken_at),
                          (None, day(2026, 8, 12)))  # la data della foto sì: non se ne sapeva un'altra
 
+    def test_words_taken_back_by_an_edit_give_place_and_day_back_to_the_photo(self):
+        photo = self.photo()
+        self.memory.photo_place(photo.id, 37.0755, 15.2866, day(2026, 8, 12))
+        self.memory.place_found(self.memory.next_place(), "Ortigia, Siracusa, Sicilia, Italia")
+        self.assertEqual(self.say(photo.id, "Roma", day(2026, 8, 13)), [photo.id])
+        self.memory.place_found(self.memory.next_place(), "Roma, Lazio, Italia", 41.89, 12.49)
+        self.assertEqual(self.memory.search("roma").total, 1)
+        # Il messaggio modificato non dice più dove né quando: tornano i dati della foto.
+        self.assertEqual(self.memory.told(42, 20, day(2026, 11, 2) + 20, {}), [photo.id])
+        item = self.memory.get(photo.id)
+        self.assertEqual((item.place, item.latitude, item.longitude, item.place_source, item.taken_at),
+                         (None, 37.0755, 15.2866, "photo", day(2026, 8, 12)))
+        self.assertEqual(self.memory.search("roma").total, 0)
+        job = self.memory.next_place()  # il nome del posto della foto, di nuovo
+        self.assertEqual((job.source, job.latitude), ("photo", 37.0755))
+        self.assertEqual(self.journal.db.execute("SELECT COUNT(*) FROM mentions WHERE message_id = 20").fetchone()[0], 0)
+
+    def test_without_photo_data_words_taken_back_leave_no_place(self):
+        photo = self.photo()
+        self.say(photo.id, "Roma")
+        self.memory.place_found(self.memory.next_place(), "Roma, Lazio, Italia", 41.89, 12.49)
+        self.memory.told(42, 20, day(2026, 11, 2) + 20, {})
+        item = self.memory.get(photo.id)
+        self.assertEqual((item.place, item.latitude, item.place_source), (None, None, None))
+        self.assertIsNone(self.memory.next_place())
+        self.say(photo.id, "Noto", message_id=21)  # e una domanda a Nominatim tolta prima della risposta
+        self.memory.told(42, 21, day(2026, 11, 2) + 21, {})
+        self.assertIsNone(self.memory.next_place())
+
+    def test_when_the_latest_words_go_the_older_ones_count_again(self):
+        photo = self.photo()
+        self.say(photo.id, "Siracusa", day(2026, 8, 12))
+        self.memory.place_found(self.memory.next_place(), "Siracusa, Sicilia, Italia", 37.07, 15.29)
+        self.say(photo.id, "Catania", day(2026, 8, 13), message_id=21)
+        self.assertEqual(self.memory.next_place().query, "Catania")
+        self.assertEqual(self.memory.get(photo.id).taken_at, day(2026, 8, 13))
+        self.memory.told(42, 21, day(2026, 11, 2) + 21, {})  # il secondo messaggio si corregge
+        self.assertEqual(self.memory.next_place().query, "Siracusa")
+        self.assertEqual(self.memory.get(photo.id).taken_at, day(2026, 8, 12))
+        self.assertEqual(self.say(photo.id, "Siracusa", day(2026, 8, 12)), [])  # le stesse parole: nulla cambia
+
+    def test_a_comment_rewritten_keeps_place_until_its_words_are_read_again(self):
+        photo = self.photo()
+        self.memory.comment(42, 30, day(2026, 11, 3), "scattata a Roma", [photo.id])
+        self.memory.told(42, 30, day(2026, 11, 3), {photo.id: ("Roma", None)})
+        self.memory.comment(42, 30, day(2026, 11, 3), None, [])  # modificato: non parla più della foto
+        self.assertEqual(self.memory.get(photo.id).note, None)
+        self.assertEqual(self.memory.next_place().query, "Roma")  # ciò che diceva del luogo lo decide told
+        self.memory.told(42, 30, day(2026, 11, 3), {})
+        self.assertIsNone(self.memory.next_place())
+        self.assertEqual(self.journal.db.execute("SELECT COUNT(*) FROM mentions WHERE message_id = 30").fetchone()[0], 0)
+
     def test_an_answer_overtaken_by_new_words_is_not_written(self):
         photo = self.photo()
-        self.memory.words_place(photo.id, "Siracusa")
+        self.say(photo.id, "Siracusa")
         old = self.memory.next_place()
-        self.memory.words_place(photo.id, "Catania")  # l'utente si corregge mentre si chiede
+        self.say(photo.id, "Catania", message_id=21)  # l'utente si corregge mentre si chiede
         self.assertFalse(self.memory.place_found(old, "Siracusa, Sicilia, Italia", 37.07, 15.29))
         self.assertIsNone(self.memory.get(photo.id).place)
         self.assertEqual(self.memory.next_place().query, "Catania")
 
     def test_an_unknown_place_stays_as_said_and_a_silent_nominatim_is_asked_again(self):
         photo = self.photo()
-        self.memory.words_place(photo.id, "la casa della nonna")
+        self.say(photo.id, "la casa della nonna")
         job = self.memory.next_place()
         self.assertFalse(self.memory.place_failed(job, (30,)))
         self.assertIsNone(self.memory.next_place())  # fra 30 secondi
@@ -612,12 +692,12 @@ class Places(Base):
 
     def test_places_are_found_by_words_by_day_and_by_distance(self):
         siracusa, catania, milano = self.photo(10, "S"), self.photo(11, "C"), self.photo(12, "M")
-        for item, name, lat, lon in ((siracusa, "Siracusa, Sicilia, Italia", 37.0755, 15.2866),
-                                     (catania, "Catania, Sicilia, Italia", 37.5079, 15.0830),
-                                     (milano, "Milano, Lombardia, Italia", 45.4642, 9.1900)):
-            self.memory.words_place(item.id, name.split(",")[0])
+        for n, (item, name, lat, lon) in enumerate(((siracusa, "Siracusa, Sicilia, Italia", 37.0755, 15.2866),
+                                                    (catania, "Catania, Sicilia, Italia", 37.5079, 15.0830),
+                                                    (milano, "Milano, Lombardia, Italia", 45.4642, 9.1900))):
+            self.say(item.id, name.split(",")[0], message_id=20 + n)
             self.memory.place_found(self.memory.next_place(), name, lat, lon)
-        self.memory.words_place(siracusa.id, None, day(2026, 8, 12))  # scattata ad agosto, mandata a novembre
+        self.say(siracusa.id, None, day(2026, 8, 12), message_id=30)  # scattata ad agosto, mandata a novembre
         self.assertEqual({i.id for i in self.memory.search("sicilia").items}, {siracusa.id, catania.id})
         august = self.memory.search(since=day(2026, 8, 12), until=day(2026, 8, 13))
         self.assertEqual([i.id for i in august.items], [siracusa.id])

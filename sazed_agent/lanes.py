@@ -55,7 +55,7 @@ from . import intake
 from .claude import ClaudeError, Interpretation, view
 from .coppermind import FILES, Coppermind, Draft, parse_link, unique
 from .meaning import MeaningError, card
-from .photos import shot as photo_shot
+from .photos import shot_of
 from .messages import BALANCE_COMMANDS, STATUS_COMMANDS, language_for, messages_for
 from .reader import IMAGE_TYPES, MAX_IMAGE, Extract, ReadError
 from .telegram import FILE_MAX, TelegramError
@@ -172,9 +172,12 @@ class Processor:
             event.set()
 
     async def run(self, stop):
-        await asyncio.gather(self._lane("commands", stop), self._lane("intake", stop),
-                             self._lane("answers", stop), self._reading(stop), self._meaning(stop),
-                             self._placing(stop))
+        """Le corsie, fino allo stop. Se una si ferma per un errore, si fermano tutte e l'errore
+        risale: meglio un agente fermo, che il servizio fa ripartire, di uno a metà."""
+        async with asyncio.TaskGroup() as lanes:
+            for lane in (self._lane("commands", stop), self._lane("intake", stop), self._lane("answers", stop),
+                         self._reading(stop), self._meaning(stop), self._placing(stop)):
+                lanes.create_task(lane)
 
     async def _lane(self, lane, stop):
         pick, handle = {"commands": (self._next_command, self._command),
@@ -250,6 +253,8 @@ class Processor:
             self.journal.advance(entry.update_id, "done")
             log.info("elemento %s completato, senza una chat a cui rispondere", entry.update_id)
             return
+        if self._superseded_entry(entry):
+            return
         reading = intake.read(entry.update)
         if entry.state == "received":
             await self._react(entry.chat_id, entry.message_id, self.reactions.received)
@@ -275,6 +280,8 @@ class Processor:
         forget = spoken is not None and not meaning.keep_spoken and spoken.id not in meaning.comment_on
         if forget:  # senza l'elemento fra quelli da salvare, save lo toglie
             pairs = [(d, item) for d, item in pairs if item.id != spoken.id]
+        if self._superseded_entry(entry):  # arrivata mentre si interpretava: scrive lei
+            return
         with self.journal.transaction():
             drafts = [dataclasses.replace(d, note=meaning.comment if item.id in meaning.comment_on else None)
                       for d, item in pairs]
@@ -287,17 +294,20 @@ class Processor:
             # anche senza commento: dopo una modifica, il commento che c'era non vale più
             self.memory.comment(entry.chat_id, entry.message_id, self._sent_at(entry, reading), meaning.comment,
                                 [i for i in meaning.comment_on if i not in mine])
-            for item_id, place, day in meaning.taken:  # dove e quando, come lo dice l'utente (R8)
-                self.memory.words_place(item_id, place, _noon(day))
+            # dove e quando, come lo dice l'utente (R8); anche ciò che una modifica non dice più
+            placed = self.memory.told(entry.chat_id, entry.message_id, self._sent_at(entry, reading),
+                                      {item_id: (place, _noon(day)) for item_id, place, day in meaning.taken})
             for item_id in meaning.read_in_full:  # la domanda che lo chiede aspetta la lettura
                 self.memory.read_in_full(item_id)
             self.journal.advance(entry.update_id, "saved")
         if meaning.read_in_full or meaning.note and meaning.look_up:  # anche una nota che nomina opere
             self.wake["reading"].set()
+        if placed:
+            self.wake["places"].set()
         self.wake["meaning"].set()  # una nota o un commento nuovi
         log.info("elemento %s in coppermind: %d link e file, %s%s", entry.update_id, len(pairs), _summary(meaning),
                  "; il vocale portava solo parole e non si custodisce" if forget else "")
-        if self._needs_reply(reading, meaning):
+        if self._needs_reply(entry, reading, meaning):
             self.wake["answers"].set()
         else:
             self.journal.advance(entry.update_id, "done")
@@ -358,11 +368,25 @@ class Processor:
         return dataclasses.replace(meaning, read_in_full=ids if len(ids) == 1 else (),
                                    about=tuple(dict.fromkeys(meaning.about + ids)))
 
-    def _needs_reply(self, reading, meaning):
-        if reading.edited:
-            return False  # una modifica aggiorna ciò che si custodisce, senza rispondere di nuovo
+    def _needs_reply(self, entry, reading, meaning):
+        """Una risposta per i comandi, le domande e ciò che non si sa custodire. Una modifica
+        aggiorna ciò che si custodisce senza rispondere di nuovo; risponde solo se nessun'altra
+        versione del messaggio ha avuto risposta (quella di prima è stata superata prima)."""
+        if reading.edited and self.journal.answered_before(entry):
+            return False
         nothing = not reading.drafts and not reading.words
         return bool(reading.command or meaning.question or nothing)
+
+    def _superseded_entry(self, entry):
+        """Se dello stesso messaggio è arrivata una versione più recente, questa si chiude senza
+        scrivere nulla in coppermind né rispondere: lo fa l'ultima. Senza questo controllo un
+        tentativo rimandato riscriverebbe la versione vecchia sopra la modifica. True se chiusa."""
+        if not self.journal.newer(entry):
+            return False
+        self.journal.advance(entry.update_id, "done")
+        log.info("elemento %s superato da una versione più recente del messaggio: chiuso senza scrivere",
+                 entry.update_id)
+        return True
 
     def _sent_at(self, entry, reading):
         return reading.sent_at if reading.sent_at is not None else int(entry.received_at)
@@ -441,10 +465,12 @@ class Processor:
         if state == "saved":
             reading = intake.read(entry.update)
             meaning = Interpretation.from_dict(entry.interpretation) if entry.interpretation else Interpretation()
-            if not self._needs_reply(reading, meaning):  # arresto fra il salvataggio e la fine
+            if not self._needs_reply(entry, reading, meaning):  # arresto fra il salvataggio e la fine
                 self.journal.advance(entry.update_id, "done")
                 log.info("elemento %s completato, senza bisogno di risposta", entry.update_id)
                 return
+            if entry.reply_message_id is None and self._superseded_entry(entry):
+                return  # risponde la modifica, alla domanda come è adesso
             if entry.reply_message_id is None:
                 t, hello = self._voice(entry)
                 text, send_back = await self._reply_text(entry, reading, meaning, t)
@@ -803,12 +829,15 @@ class Processor:
         """Una foto: Claude la guarda (rimpicciolita da ffmpeg se è troppo grande, o in un formato
         che l'API non accetta, come l'HEIC dell'iPhone), e dai suoi dati, se è arrivata come file, si
         sa dove e quando è stata scattata (R8)."""
-        data = path.read_bytes()
-        image = (mime, data) if mime in IMAGE_TYPES and len(data) <= MAX_IMAGE else None
+        image = None
+        if mime in IMAGE_TYPES:  # mai tutto il file in memoria: al più quanto Claude accetta
+            with open(path, "rb") as file:
+                data = file.read(MAX_IMAGE + 1)
+            image = (mime, data) if len(data) <= MAX_IMAGE else None
         if image is None and self.listener is not None:
             small = await self.listener.picture(path)
             image = ("image/jpeg", small) if small else None
-        return Extract(None, None, None, True, (image,) if image else (), shot=photo_shot(data))
+        return Extract(None, None, None, True, (image,) if image else (), shot=shot_of(path))
 
     async def _download(self, item, media, path, big):
         """Il file da Telegram: con l'API dei bot fino a 20 MB, oltre via MTProto (R7). Anche un
@@ -889,14 +918,14 @@ class Processor:
                 again = [self.journal.get(int(ref))]
             elif kind == "item" and self.memory.read_again(int(ref), chat_id):
                 again = [self.memory.get(int(ref))]
+        for done in again:  # subito: la lettura ripresa può finire, anche con 🤷, mentre si risponde al pulsante
+            await self._react(chat_id, done.message_id, self.reactions.received)
         with contextlib.suppress(TelegramError):
             await self.telegram.answer_button(query.get("id"), t["retrying_many"](len(again)) if again
                                               else t["nothing_to_retry"])
         if chat_id is not None and message.get("message_id") is not None:
             with contextlib.suppress(TelegramError):
                 await self.telegram.remove_button(chat_id, message["message_id"])
-        for done in again:
-            await self._react(chat_id, done.message_id, self.reactions.received)
         if again:
             log.info("%d di nuovo da elaborare, come chiesto dall'utente", len(again))
             self.notify()

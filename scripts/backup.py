@@ -87,15 +87,31 @@ def backup(config_path, today=None):
         try:
             os.replace(packed, final)  # same disk: in one step
         except OSError:  # another disk: a hidden copy first, then the name
-            partial = target / f".{name}.part"
-            shutil.copyfile(packed, partial)
-            partial.chmod(0o600)
-            os.replace(partial, final)
+            _move_across(packed, target, final)
 
     copies = sorted(p for p in target.iterdir() if COPY.fullmatch(p.name))
     for old in copies[:-keep]:
         old.unlink()
     return final, items, min(len(copies), keep)
+
+
+def _move_across(packed, target, final):
+    """Copies packed into the folder under a hidden name of its own, private from the start
+    (mkstemp: 0600, never an existing file), then gives it the final name in one step. If anything
+    fails, the hidden file goes away."""
+    fd, partial = tempfile.mkstemp(dir=target, prefix=f".{final.name}.", suffix=".part")
+    try:
+        with open(fd, "wb") as out, open(packed, "rb") as raw:
+            shutil.copyfileobj(raw, out)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(partial, final)
+    except BaseException:
+        try:
+            os.unlink(partial)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def main(argv):

@@ -342,7 +342,7 @@ class ClaudeTest(unittest.IsolatedAsyncioTestCase):
         class FakePlaces:
             async def search(self, text, language):
                 return Place("Catania, Sicilia, Italia", 37.5079, 15.0830) if text == "Catania" else None
-        self.memory.words_place(self.photo.id, "Siracusa", 1_786_528_800)
+        self.memory.told(self.photo.chat_id, 99, 1_786_528_800, {self.photo.id: ("Siracusa", 1_786_528_800)})
         self.memory.place_found(self.memory.next_place(), "Siracusa, Sicilia, Italia", 37.0755, 15.2866)
         turns = iter([tool("search_near", {"place": "Catania", "km": 60}), tool("search_near", {"place": "Atlantide"}),
                       "una foto a Siracusa."])

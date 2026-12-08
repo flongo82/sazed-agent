@@ -11,7 +11,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from sazed_agent.__main__ import AlreadyRunning, main, serve, single_instance
+from sazed_agent.__main__ import AlreadyRunning, LanesStopped, main, serve, single_instance
+from sazed_agent.lanes import Processor
 from sazed_agent.link import Replaced
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "config.example.toml"
@@ -135,6 +136,55 @@ class Serve(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Replaced):
             await asyncio.wait_for(serve(Link(), lanes), 2)
         self.assertTrue(lanes.finished)
+
+    async def test_lanes_that_break_disconnect_the_agent_at_once_and_the_error_comes_up(self):
+        class Link:
+            closed = False
+
+            async def run(self, stop):  # collegata finché non le si chiede di fermarsi
+                await stop.wait()
+                self.closed = True
+
+        class Lanes:
+            async def run(self, stop):
+                await asyncio.sleep(0.05)
+                raise RuntimeError("una corsia rotta")
+
+        link = Link()
+        with self.assertLogs("sazed_agent", "ERROR"), self.assertRaisesRegex(RuntimeError, "una corsia rotta"):
+            await asyncio.wait_for(serve(link, Lanes()), 2)
+        self.assertTrue(link.closed)
+
+    async def test_lanes_that_end_without_an_error_stop_the_agent_too(self):
+        class Link:
+            async def run(self, stop):
+                await stop.wait()
+
+        class Lanes:
+            async def run(self, stop):
+                return
+
+        with self.assertLogs("sazed_agent", "ERROR"), self.assertRaises(LanesStopped):
+            await asyncio.wait_for(serve(Link(), Lanes()), 2)
+
+    async def test_one_lane_that_breaks_stops_the_others(self):
+        p = Processor.__new__(Processor)  # solo le corsie, senza registro né Telegram
+        stopped = []
+
+        async def healthy(stop):
+            try:
+                await stop.wait()
+            finally:
+                stopped.append("sana")
+
+        async def broken(stop):
+            await asyncio.sleep(0.05)
+            raise RuntimeError("rotta")
+        p._lane = lambda lane, stop: healthy(stop) if lane != "intake" else broken(stop)
+        p._reading = p._meaning = p._placing = healthy
+        with self.assertRaises(ExceptionGroup):
+            await asyncio.wait_for(p.run(asyncio.Event()), 2)
+        self.assertEqual(len(stopped), 5)
 
 
 if __name__ == "__main__":

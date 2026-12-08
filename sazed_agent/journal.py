@@ -158,6 +158,24 @@ class Journal:
             (chat_id, message_id)).fetchone()
         return _entry(row) if row else None
 
+    def newer(self, entry):
+        """True se dello stesso messaggio è arrivata una versione più recente (una modifica, che
+        Telegram numera dopo): è lei a dire che cosa custodire, e questa non scrive più nulla."""
+        if entry.chat_id is None or entry.message_id is None:
+            return False
+        return self.db.execute(
+            "SELECT 1 FROM inbox WHERE lane = ? AND chat_id = ? AND message_id = ? AND update_id > ? LIMIT 1",
+            (entry.lane, entry.chat_id, entry.message_id, entry.update_id)).fetchone() is not None
+
+    def answered_before(self, entry):
+        """True se sazed ha già risposto a un'altra versione dello stesso messaggio."""
+        if entry.chat_id is None or entry.message_id is None:
+            return False
+        return self.db.execute(
+            "SELECT 1 FROM inbox WHERE lane = ? AND chat_id = ? AND message_id = ? AND update_id != ?"
+            " AND reply_message_id IS NOT NULL LIMIT 1",
+            (entry.lane, entry.chat_id, entry.message_id, entry.update_id)).fetchone() is not None
+
     def of_reply(self, chat_id, message_id):
         """L'ingresso a cui sazed ha risposto con quel messaggio, o None: l'utente che risponde a
         sazed parla di ciò a cui sazed rispondeva."""

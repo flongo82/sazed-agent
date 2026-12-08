@@ -1,12 +1,17 @@
 """photos.py: il luogo e il momento dello scatto dall'EXIF di un JPEG o di un HEIC, costruiti qui
 byte per byte; e nulla da una foto compressa da Telegram o da dati guasti."""
 
+import builtins
 import datetime
+import shutil
 import struct
+import tempfile
 import time
 import unittest
+from pathlib import Path
 
-from sazed_agent.photos import Shot, shot
+from sazed_agent import photos
+from sazed_agent.photos import HEAD, MAX_EXIF, Shot, shot, shot_of
 
 ASCII, LONG, RATIONAL = 2, 4, 5
 
@@ -62,8 +67,9 @@ def jpeg(tiff_bytes=None):
     return b"\xff\xd8" + app0 + app1 + b"\xff\xda\0\x08immagine" + b"\xff\xd9"
 
 
-def heic(tiff_bytes):
-    """Un HEIC (solo i box che servono): ftyp, meta con iinf e iloc, mdat con l'elemento Exif."""
+def heic(tiff_bytes, gap=0, length=None):
+    """Un HEIC (solo i box che servono): ftyp, meta con iinf e iloc, mdat con l'elemento Exif, dopo
+    gap byte d'immagine; length, se c'è, è la lunghezza dell'elemento secondo iloc."""
     def box(kind, body):
         return struct.pack(">I4s", 8 + len(body), kind) + body
 
@@ -77,11 +83,11 @@ def heic(tiff_bytes):
 
     def meta(offset):
         iloc = full(b"iloc", 0, bytes([0x44, 0x00]) + struct.pack(">H", 1)
-                    + struct.pack(">HHHII", 2, 0, 1, offset, len(blob)))
+                    + struct.pack(">HHHII", 2, 0, 1, offset, length or len(blob)))
         return full(b"meta", 0, full(b"hdlr", 0, b"\0" * 4 + b"pict" + b"\0" * 13) + iinf + iloc)
 
-    offset = len(ftyp) + len(meta(0)) + 8
-    return ftyp + meta(offset) + box(b"mdat", blob)
+    offset = len(ftyp) + len(meta(0)) + 8 + gap
+    return ftyp + meta(offset) + box(b"mdat", b"\0" * gap + blob)
 
 
 class PhotosTest(unittest.TestCase):
@@ -111,6 +117,57 @@ class PhotosTest(unittest.TestCase):
         found = shot(jpeg(exif(0.0, 0.0, "2026:08:12 18:30:05")))
         self.assertEqual((found.latitude, found.longitude), (None, None))  # il GPS non aveva la posizione
         self.assertIsNone(shot(jpeg(exif(None, None, "0000:00:00 00:00:00"))))
+
+
+
+class FilesTest(unittest.TestCase):
+    """shot_of: dal file, senza mai leggerlo tutto."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.read = 0
+        real_open = builtins.open
+
+        def counting_open(*args, **kwargs):
+            file = real_open(*args, **kwargs)
+            read = file.read
+
+            def counted(size=-1):
+                data = read(size)
+                self.read += len(data)
+                return data
+            file.read = counted
+            return file
+        photos.open = counting_open
+        self.addCleanup(delattr, photos, "open")
+
+    def photo(self, data, size=None):
+        path = self.dir / "foto"
+        with open(path, "wb") as file:
+            file.write(data)
+            if size:
+                file.truncate(size)  # il resto dell'immagine: zeri, senza occupare il disco
+        return path
+
+    def test_a_big_jpeg_is_read_only_at_its_start(self):
+        path = self.photo(jpeg(exif(37.0755, 15.2866, "2026:08:12 18:30:05", "+02:00")), size=200_000_000)
+        self.assertEqual(shot_of(path).latitude, 37.0755)
+        self.assertLessEqual(self.read, HEAD)
+
+    def test_a_heic_with_its_exif_far_from_the_start_is_found_without_reading_the_rest(self):
+        path = self.photo(heic(exif(37.0755, 15.2866, "2026:08:12 18:30:05", "+02:00", order=">"), gap=3 * HEAD))
+        self.assertEqual(shot_of(path).longitude, 15.2866)
+        self.assertLessEqual(self.read, HEAD + MAX_EXIF)
+
+    def test_a_heic_that_claims_a_huge_exif_costs_at_most_one_more_megabyte(self):
+        data = heic(exif(37.0755, 15.2866, "2026:08:12 18:30:05", order=">"), gap=2 * HEAD, length=1 << 31)
+        path = self.photo(data, size=len(data) + 50_000_000)
+        shot_of(path)  # dice ciò che trova nel primo MB dell'elemento, o nulla: mai un errore
+        self.assertLessEqual(self.read, HEAD + MAX_EXIF)
+
+    def test_a_file_that_is_gone_says_nothing(self):
+        self.assertIsNone(shot_of(self.dir / "sparita"))
 
 
 if __name__ == "__main__":

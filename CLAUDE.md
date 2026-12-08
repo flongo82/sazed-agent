@@ -57,7 +57,8 @@ dai dati EXIF e dalle parole dell'utente, con Nominatim.
 - `sazed_agent/reader.py`: si connette all'indirizzo che `public_address` ha controllato, non al
   nome (DNS rebinding), con il nome nell'header Host e nel nome TLS; nessun riuso delle connessioni
 - `sazed_agent/photos.py`: luogo e momento dello scatto dall'EXIF di un JPEG o di un HEIC, in
-  Python puro; mai un errore, al più nulla
+  Python puro; mai un errore, al più nulla. Da un file (`shot_of`) legge solo il primo MB, più
+  l'elemento Exif di un HEIC (al più un altro MB): mai tutta la foto
 - `sazed_agent/places.py`: Nominatim (OpenStreetMap): dal luogo detto al nome completo con le
   coordinate, dalle coordinate al nome del posto; una richiesta alla volta, al più una al secondo,
   risposte conservate in coppermind (`geocodes`)
@@ -150,6 +151,14 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
   `unavailable`) con i suoi tentativi.
 - Una risposta Telegram dall'esito incerto si rimanda: meglio una risposta doppia che
   nessuna. Il `message_id` della risposta si registra appena noto.
+- Solo l'ultima versione di un messaggio scrive in coppermind e risponde: un tentativo rimasto
+  da una versione precedente (`journal.newer`) si chiude senza scrivere, controllato all'inizio
+  e subito prima del salvataggio. Una domanda modificata ha risposta una volta sola, com'è ora,
+  e nessuna se un'altra versione ha già avuto la sua (`journal.answered_before`).
+- Le corsie stanno in un `asyncio.TaskGroup`: se una si ferma per un errore si fermano tutte, e
+  `serve()` chiude subito la connessione con il Worker e fa risalire l'errore (`LanesStopped` se
+  sono finite senza errore), così il servizio riparte. Un agente con le corsie ferme e la
+  connessione viva confermerebbe messaggi che nessuno elabora.
 - Tentativi limitati con attese crescenti, poi `in errore` con il motivo; l'utente viene
   avvisato, con un pulsante Riprova che riporta il messaggio all'inizio con i tentativi azzerati
   (anche sotto l'avviso di una fonte non letta per un problema passeggero). Il tocco arriva come
@@ -199,7 +208,9 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
   migrazione e il suo test, e un database più recente del codice si rifiuta.
 - Elemento e messaggi sono separati (`mentions`, schema 6): le parole di ogni messaggio su un
   elemento stanno nella sua riga, `items.note` le raccoglie. Una modifica tocca solo le righe di
-  quel messaggio; un elemento si cancella solo quando nessun messaggio lo porta più. Il primo
+  quel messaggio; un elemento si cancella solo quando nessun messaggio lo porta più. Dalla
+  versione 8 la riga dice anche luogo e giorno detti da quel messaggio (`place`, `day`, scritti da
+  `told()`), e `items.shot_*` conserva luogo e momento dell'EXIF. Il primo
   salvataggio di un messaggio (prima dell'interpretazione) usa `notes=False`: la nota non si sa
   ancora. I commenti passano da `comment()`, che sostituisce quelli dello stesso messaggio.
 - I numeri degli elementi non si riusano (AUTOINCREMENT) e ogni lettura ha il suo numero
@@ -221,7 +232,9 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
   l'utente lo chiede (una richiesta è una domanda, che ha risposta a lettura finita). Le schede
   in rete solo per opere pubblicate senza abstract, mai per documenti personali, e solo da fonti
   libere e gratuite: la ricerca web di Claude è a pagamento e l'utente non la vuole.
-- Backup del database a caldo con l'API di backup di SQLite, mai copiando il file in uso. La
+- Backup del database a caldo con l'API di backup di SQLite, mai copiando il file in uso. Su un
+  altro disco la copia passa da un file nascosto creato con `mkstemp` (0600 da subito, nome
+  unico), tolto se qualcosa va storto. La
   copia del timer aspetta due minuti (`ExecStartPre`): dopo un risveglio l'agente deve prima
   ricollegarsi e salvare ciò che il Worker ha tenuto per lui.
 - Le parole mandate insieme a un link o a un file (anche il titolo che il pulsante Condividi
@@ -231,7 +244,9 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
 - Nominatim: al massimo una richiesta al secondo, con un User-Agent esplicito, e risposte
   conservate (`geocodes`) invece di richiederle; nei log mai il luogo.
 - Luoghi (R8): le parole dell'utente valgono più dei dati della foto (`place_source` "words" su
-  "photo"), e parole nuove sostituiscono le vecchie; i luoghi da cercare stanno in `places_todo` e
+  "photo"), e parole nuove sostituiscono le vecchie: vale il messaggio più recente che dice dove
+  (o quando). Se una modifica toglie quelle parole, torna ciò che dice un messaggio precedente,
+  o la foto stessa (`shot_*`), o nulla; i luoghi da cercare stanno in `places_todo` e
   li fa la corsia dei luoghi, con il risultato scritto solo se in coda c'è ancora lo stesso lavoro.
   I filtri per data guardano il giorno dello scatto quando c'è (`taken_at`).
 - Il repository è pubblico: niente che permetta di raggiungere un'istanza (indirizzo del

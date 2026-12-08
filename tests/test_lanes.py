@@ -19,7 +19,7 @@ from sazed_agent.journal import Journal
 from sazed_agent.lanes import Processor, _parts, lane_for
 from sazed_agent.places import Place
 from sazed_agent.meaning import MeaningError
-from sazed_agent.reader import Extract, Reader, ReadError
+from sazed_agent.reader import MAX_IMAGE, Extract, Reader, ReadError
 from sazed_agent.telegram import Telegram, TelegramError
 from tests import fake_claude
 from tests.fake_claude import interpretation, tool
@@ -238,6 +238,40 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
         replies = await self.handle(update(1, "riso carnaroli"), update(2, "riso venere", edited=True, message_id=10))
         self.assertEqual(replies, [])
         self.assertEqual([i.note for i in self.items()], ["riso venere"])
+
+    async def test_a_postponed_attempt_never_writes_over_a_later_edit(self):
+        # Il primo tentativo trova Claude giù e si rimanda; intanto arriva la modifica, che passa
+        # avanti. Quando il primo riparte, la sua versione è superata: si chiude senza scrivere.
+        p = await self.start(self.with_claude(delays=(1.0, 2.0)))
+        self.claude.fail(500)
+        self.record(p, update(1, "versione vecchia"))
+        await self.until(lambda: self.journal.get(1).attempts == 1)
+        self.record(p, update(2, "versione nuova", edited=True, message_id=10))
+        await self.until(lambda: self.state(2) == "done")
+        self.assertEqual(self.state(1), "read")  # in attesa del suo nuovo tentativo
+        await self.until(lambda: self.state(1) == "done")
+        self.assertEqual([i.note for i in self.items()], ["versione nuova"])
+        self.assertEqual(len(self.claude.of("interpret")), 2)  # il tentativo superato non chiede più nulla
+
+    async def test_a_question_edited_while_it_waited_is_answered_once_as_it_is_now(self):
+        p = await self.start(self.with_claude(delays=(1.0, 2.0)))
+        self.claude.on("interpret", lambda m: interpretation(question=m["current"]["words"]))
+        self.claude.fail(500)
+        self.record(p, update(1, "quanto costa il riso carnarolo?"))
+        await self.until(lambda: self.journal.get(1).attempts == 1)
+        self.record(p, update(2, "quanto costa il riso carnaroli?", edited=True, message_id=10))
+        await self.until(lambda: self.state(2) == "done" and self.state(1) == "done")
+        self.assertEqual(self.replies(), ["Ciao Ada, ecco la risposta."])
+        self.assertEqual((self.journal.get(1).reply_message_id is None, self.journal.get(2).reply_message_id is None),
+                         (True, False))  # risponde la modifica
+
+    async def test_an_answered_question_edited_later_is_not_answered_again(self):
+        p = self.with_claude()
+        self.claude.on("interpret", lambda m: interpretation(question=m["current"]["words"]))
+        replies = await self.handle(update(1, "quanto costa il riso?"),
+                                    update(2, "quanto costa il riso carnaroli?", edited=True, message_id=10),
+                                    processor=p)
+        self.assertEqual(replies, ["Ciao Ada, ecco la risposta."])
 
     async def test_unknown_commands_and_stickers_are_answered_but_not_saved(self):
         replies = await self.handle(update(1, "/aiuto"), update(2, sticker={"file_id": "s", "file_unique_id": "S"}))
@@ -555,6 +589,18 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
         self.claude.on("describe", lambda m: fake_claude.description("photo", "Il duomo", ["duomo"]))
         await self.handle(self.document(1, heic(exif(37.0601, 15.2932, "2026:08:12 18:30:05")), "IMG_2042.HEIC",
                                         "image/heic"), processor=p)
+        await self.until(lambda: self.items()[0].place is not None)
+        [image] = fake_claude.images(self.claude.of("describe")[0])
+        self.assertEqual((image["source"]["media_type"], self.items()[0].latitude), ("image/jpeg", 37.0601))
+        self.assertEqual([what for _, what, _ in listener.heard], ["foto"])
+
+    async def test_a_photo_too_big_for_claude_is_shrunk_and_still_has_its_place(self):
+        listener = FakeListener()
+        p = self.with_claude(places=FakePlaces(), listener=listener, documents=Documents())
+        self.claude.on("describe", lambda m: fake_claude.description("photo", "Il porto", ["porto"]))
+        photo = jpeg(exif(37.0601, 15.2932, "2026:08:12 18:30:05", "+02:00"))
+        photo += b"\0" * (MAX_IMAGE + 1 - len(photo))  # un byte oltre ciò che Claude accetta
+        await self.handle(self.document(1, photo, "IMG_2043.jpg", "image/jpeg"), processor=p)
         await self.until(lambda: self.items()[0].place is not None)
         [image] = fake_claude.images(self.claude.of("describe")[0])
         self.assertEqual((image["source"]["media_type"], self.items()[0].latitude), ("image/jpeg", 37.0601))
@@ -1127,7 +1173,7 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
                                                      "failed"))
         self.web.page("https://example.com/giu", ARTICLE)  # il sito è tornato
         self.record(p, tap(2, button["callback_data"], notice))
-        await self.until(lambda: self.items()[0].extraction == "complete")
+        await self.until(lambda: self.items()[0].extraction == "complete" and self.state(2) == "done")
         self.assertEqual(self.reactions(10), ["👍", "🤷", "👍"])
         self.assertIn("Torta di mele", self.items()[0].title)
 

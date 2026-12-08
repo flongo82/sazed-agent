@@ -51,7 +51,7 @@ import numpy
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-VERSION = 7
+VERSION = 8
 SOURCES = ("note", "link", "photo", "video", "video_note", "voice", "audio", "document")
 FILES = SOURCES[2:]
 EXTRACTIONS = ("pending", "complete", "partial", "failed", "unavailable")
@@ -92,9 +92,29 @@ ITEMS_6 = f"""(
 # o "words", le parole dell'utente, che valgono di più.
 ITEMS = ITEMS_6.replace("DEFAULT 0   -- cresce a ogni nuova lettura", "DEFAULT 0,  -- cresce a ogni nuova lettura")
 ITEMS = ITEMS[:ITEMS.rindex("\n)")] + "\n  place_source  TEXT\n)"
+# Dalla versione 8: dove e quando dice la foto stessa (EXIF), anche quando valgono le parole
+# dell'utente: se le parole spariscono, torna questo.
+ITEMS = ITEMS[:ITEMS.rindex("\n)")] + (",\n  shot_latitude  REAL,\n  shot_longitude REAL,"
+                                        "\n  shot_taken_at  INTEGER\n)")
 COLUMNS_5 = ("id, chat_id, message_id, source, origin, url, platform, site, kind, title, authors, topics, summary,"
              " note, content, extraction, place, latitude, longitude, taken_at, media, sent_at, saved_at,"
              " updated_at, read_attempts, next_read_at, read_error, read_full, retryable")
+
+MENTIONS_6 = """(
+  item_id     INTEGER NOT NULL,
+  chat_id     INTEGER NOT NULL,
+  message_id  INTEGER NOT NULL,
+  sent_at     INTEGER NOT NULL,
+  brings      INTEGER NOT NULL,   -- 1: il messaggio contiene l'elemento; 0: ne parla soltanto
+  words       TEXT,               -- le parole di quel messaggio sull'elemento
+  PRIMARY KEY (item_id, chat_id, message_id)
+)"""
+# Dalla versione 8: dove e quando, secondo le parole di quel messaggio (R8). Il luogo e il giorno
+# di un elemento vengono dal messaggio più recente che li dice, altrimenti dalla foto.
+MENTIONS = MENTIONS_6.replace("\n  PRIMARY KEY", (
+    "\n  place       TEXT,               -- il luogo, come l'ha detto l'utente"
+    "\n  day         INTEGER,            -- il giorno (mezzogiorno), come l'ha detto l'utente"
+    "\n  PRIMARY KEY"))
 
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS items {ITEMS};
@@ -133,15 +153,7 @@ AFTER UPDATE OF title, authors, topics, summary, note, content, url, place ON it
   INSERT INTO items_fts (rowid, title, authors, topics, summary, note, content, url, place)
   VALUES (new.id, new.title, new.authors, new.topics, new.summary, new.note, new.content, new.url, new.place);
 END;
-CREATE TABLE IF NOT EXISTS mentions (
-  item_id     INTEGER NOT NULL,
-  chat_id     INTEGER NOT NULL,
-  message_id  INTEGER NOT NULL,
-  sent_at     INTEGER NOT NULL,
-  brings      INTEGER NOT NULL,   -- 1: il messaggio contiene l'elemento; 0: ne parla soltanto
-  words       TEXT,               -- le parole di quel messaggio sull'elemento
-  PRIMARY KEY (item_id, chat_id, message_id)
-);
+CREATE TABLE IF NOT EXISTS mentions {MENTIONS};
 CREATE INDEX IF NOT EXISTS mentions_message ON mentions (chat_id, message_id);
 CREATE TRIGGER IF NOT EXISTS mentions_delete AFTER DELETE ON items BEGIN
   DELETE FROM mentions WHERE item_id = old.id;
@@ -186,12 +198,22 @@ MIGRATIONS = {
     7: ("ALTER TABLE items ADD COLUMN place_source TEXT",
         "DROP TRIGGER IF EXISTS items_fts_insert", "DROP TRIGGER IF EXISTS items_fts_delete",
         "DROP TRIGGER IF EXISTS items_fts_update", "DROP TABLE IF EXISTS items_fts"),
+    # da quale messaggio vengono luogo e giorno detti dall'utente, e i dati della foto a parte. Un
+    # catalogo di prima della versione 6 non ha ancora mentions: la si crea com'era allora.
+    8: (f"CREATE TABLE IF NOT EXISTS mentions {MENTIONS_6}",
+        "ALTER TABLE mentions ADD COLUMN place TEXT", "ALTER TABLE mentions ADD COLUMN day INTEGER",
+        "ALTER TABLE items ADD COLUMN shot_latitude REAL", "ALTER TABLE items ADD COLUMN shot_longitude REAL",
+        "ALTER TABLE items ADD COLUMN shot_taken_at INTEGER"),
 }
 # Dopo lo schema: i dati che una tabella nuova eredita. Le parole di prima restano tutte al
 # messaggio che porta l'elemento: quale messaggio avesse aggiunto che cosa non si sa più.
 FILLS = {
     6: ("INSERT OR IGNORE INTO mentions (item_id, chat_id, message_id, sent_at, brings, words)"
         " SELECT id, chat_id, message_id, sent_at, 1, note FROM items",),
+    # Le coordinate di prima che vengono dalla foto sono le sue. Di luoghi e giorni già detti non si
+    # sa da quale messaggio: restano come sono finché un messaggio non ne dice altri.
+    8: ("UPDATE items SET shot_latitude = latitude, shot_longitude = longitude, shot_taken_at = taken_at"
+        " WHERE place_source = 'photo'",),
 }
 
 # Peso di ogni colonna di items_fts nell'ordinamento per pertinenza (bm25).
@@ -421,9 +443,13 @@ class Coppermind:
                 f"SELECT item_id FROM mentions WHERE chat_id = ? AND message_id = ? AND brings"
                 f" AND item_id NOT IN ({marks}){spared}", (chat_id, message_id, *kept))]
             for item_id in gone:
+                said = self.db.execute("SELECT place, day FROM mentions WHERE item_id = ? AND chat_id = ?"
+                                       " AND message_id = ?", (item_id, chat_id, message_id)).fetchone()
                 self.db.execute("DELETE FROM mentions WHERE item_id = ? AND chat_id = ? AND message_id = ?",
                                 (item_id, chat_id, message_id))
                 self._settle(item_id, now)
+                if said["place"] is not None or said["day"] is not None:  # se l'elemento resta, non vale più
+                    self._locate(item_id, said["place"] is not None, said["day"] is not None, now)
             for item_id in kept:
                 self._gather(item_id, now)
         return self.outcomes(chat_id, message_id, drafts)
@@ -451,9 +477,11 @@ class Coppermind:
             marks = ", ".join("?" * len(done))
             dropped = [r[0] for r in self.db.execute(
                 f"SELECT item_id FROM mentions WHERE chat_id = ? AND message_id = ? AND NOT brings"
-                f" AND item_id NOT IN ({marks})", (chat_id, message_id, *done))]
-            self.db.execute(f"DELETE FROM mentions WHERE chat_id = ? AND message_id = ? AND NOT brings"
+                f" AND words IS NOT NULL AND item_id NOT IN ({marks})", (chat_id, message_id, *done))]
+            # le parole sì, ma ciò che il messaggio dice di luogo e giorno resta: lo decide told
+            self.db.execute(f"UPDATE mentions SET words = NULL WHERE chat_id = ? AND message_id = ? AND NOT brings"
                             f" AND item_id NOT IN ({marks})", (chat_id, message_id, *done))
+            self._prune(chat_id, message_id)
             for item_id in done + dropped:
                 self._gather(item_id, now)
         return done
@@ -700,15 +728,18 @@ class Coppermind:
         """Dove e quando è stata scattata una foto, dai suoi dati (EXIF). Le parole dell'utente
         valgono di più: se ha già detto dov'è, il luogo resta il suo; la data della foto vale solo se
         non se ne sa un'altra. Le coordinate valgono subito, il nome del luogo lo cerca poi Nominatim
-        (next_place). Con reading, solo se l'elemento è ancora a quella lettura. True se cambia qualcosa."""
+        (next_place). Con reading, solo se l'elemento è ancora a quella lettura. I dati della foto si
+        conservano comunque a parte: tornano se le parole dell'utente spariscono. True se cambia qualcosa."""
         with transaction(self.db):
-            row = self.db.execute("SELECT place_source, taken_at, reading FROM items WHERE id = ?",
-                                  (item_id,)).fetchone()
+            row = self.db.execute("SELECT place_source, taken_at, reading, shot_latitude, shot_longitude,"
+                                  " shot_taken_at FROM items WHERE id = ?", (item_id,)).fetchone()
             if row is None or reading is not None and row["reading"] != reading:
                 return False
             told = row["place_source"] == "words" or self.db.execute(
                 "SELECT 1 FROM places_todo WHERE item_id = ? AND source = 'words'", (item_id,)).fetchone()
-            changes = {}
+            shot = {"shot_latitude": latitude, "shot_longitude": longitude,
+                    "shot_taken_at": None if taken_at is None else int(taken_at)}
+            changes = {column: value for column, value in shot.items() if row[column] != value}
             if latitude is not None and longitude is not None and not told:
                 changes.update(latitude=latitude, longitude=longitude, place_source="photo")
                 self._want_place(item_id, "photo", None, latitude, longitude)
@@ -717,18 +748,75 @@ class Coppermind:
             self._change(item_id, changes)
         return bool(changes)
 
-    def words_place(self, item_id, place, taken_at=None):
-        """Dove e quando è stata scattata una foto (o girato un video), come lo dice l'utente: vale
-        più dei dati della foto, e parole nuove sostituiscono le vecchie. La data vale subito, il
-        luogo lo cerca poi Nominatim (next_place). False se l'elemento non c'è."""
+    def told(self, chat_id, message_id, sent_at, taken):
+        """Dove e quando è stata scattata una foto (o girato un video), come lo dicono le parole di
+        un messaggio: taken dà, per ogni elemento di cui parla, (luogo o None, giorno o None). Le
+        parole valgono più dei dati della foto, e quelle del messaggio più recente più di quelle di
+        prima. Ciò che lo stesso messaggio diceva prima (una modifica) e non dice più non vale più:
+        torna ciò che dice un altro messaggio, o il dato della foto. Il giorno vale subito, il luogo
+        lo cerca poi Nominatim (next_place). Restituisce gli elementi di cui qualcosa è cambiato."""
+        now = self.clock()
         with transaction(self.db):
-            if not self.db.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone():
-                return False
-            if place:
-                self._want_place(item_id, "words", place, None, None)
-            if taken_at is not None:
-                self._change(item_id, {"taken_at": int(taken_at)})
-        return True
+            before = {r["item_id"]: (r["place"], r["day"]) for r in self.db.execute(
+                "SELECT item_id, place, day FROM mentions WHERE chat_id = ? AND message_id = ?"
+                " AND (place IS NOT NULL OR day IS NOT NULL)", (chat_id, message_id))}
+            after = {}
+            for item_id, (place, day) in taken.items():
+                said = (place or None, None if day is None else int(day))
+                if said != (None, None) and self.db.execute("SELECT 1 FROM items WHERE id = ?",
+                                                            (item_id,)).fetchone():
+                    after[item_id] = said
+            for item_id in before.keys() - after.keys():
+                self.db.execute("UPDATE mentions SET place = NULL, day = NULL"
+                                " WHERE item_id = ? AND chat_id = ? AND message_id = ?", (item_id, chat_id, message_id))
+            for item_id, (place, day) in after.items():
+                self.db.execute(
+                    "INSERT INTO mentions (item_id, chat_id, message_id, sent_at, brings, place, day)"
+                    " VALUES (?, ?, ?, ?, 0, ?, ?) ON CONFLICT (item_id, chat_id, message_id)"
+                    " DO UPDATE SET place = excluded.place, day = excluded.day",
+                    (item_id, chat_id, message_id, sent_at, place, day))
+            self._prune(chat_id, message_id)
+            changed = []
+            for item_id in sorted(before.keys() | after.keys()):
+                old, new = before.get(item_id, (None, None)), after.get(item_id, (None, None))
+                if old != new:
+                    self._locate(item_id, where=old[0] != new[0], when=old[1] != new[1], now=now)
+                    changed.append(item_id)
+        return changed
+
+    def _locate(self, item_id, where, when, now):
+        """Luogo (where) e giorno (when) di un elemento, di nuovo: dalle parole del messaggio più
+        recente che li dice, altrimenti dalla foto. Un luogo detto si chiede a Nominatim."""
+        row = self.db.execute("SELECT place_source, shot_latitude, shot_longitude, shot_taken_at FROM items"
+                              " WHERE id = ?", (item_id,)).fetchone()
+        if row is None:
+            return
+        said = self.db.execute("SELECT place, day FROM mentions WHERE item_id = ?"
+                               " AND (place IS NOT NULL OR day IS NOT NULL) ORDER BY sent_at DESC, message_id DESC",
+                               (item_id,)).fetchall()
+        place = next((r["place"] for r in said if r["place"]), None)
+        day = next((r["day"] for r in said if r["day"] is not None), None)
+        changes = {}
+        if where and place:
+            self._want_place(item_id, "words", place, None, None)
+        elif where:  # nessun messaggio dice più dov'è: torna ciò che dice la foto, o nulla
+            asked = self.db.execute("DELETE FROM places_todo WHERE item_id = ? AND source = 'words'",
+                                    (item_id,)).rowcount
+            if row["place_source"] == "words" or asked:
+                photo = row["shot_latitude"] is not None and row["shot_longitude"] is not None
+                changes.update(place=None, latitude=row["shot_latitude"] if photo else None,
+                               longitude=row["shot_longitude"] if photo else None,
+                               place_source="photo" if photo else None)
+                if photo:
+                    self._want_place(item_id, "photo", None, row["shot_latitude"], row["shot_longitude"])
+        if when:
+            changes["taken_at"] = day if day is not None else row["shot_taken_at"]
+        self._change(item_id, changes)
+
+    def _prune(self, chat_id, message_id):
+        """Via le righe di un messaggio che non portano un elemento e non ne dicono più nulla."""
+        self.db.execute("DELETE FROM mentions WHERE chat_id = ? AND message_id = ? AND NOT brings"
+                        " AND words IS NULL AND place IS NULL AND day IS NULL", (chat_id, message_id))
 
     def next_place(self):
         """Il prossimo luogo da chiedere a Nominatim adesso, o None."""

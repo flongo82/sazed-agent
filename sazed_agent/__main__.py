@@ -43,6 +43,10 @@ class AlreadyRunning(Exception):
     """Un altro agente sta già usando la stessa cartella dei dati."""
 
 
+class LanesStopped(RuntimeError):
+    """Le corsie si sono fermate da sole: l'agente non deve restare collegato senza di loro."""
+
+
 @contextlib.contextmanager
 def single_instance(lock_path):
     """Un solo agente per cartella dei dati: due userebbero lo stesso registro."""
@@ -198,26 +202,39 @@ def listener_for(config):
 async def serve(link, processor, stop=None):
     """Connessione e corsie insieme, fino a SIGTERM o SIGINT (o fino a stop, nei test).
 
-    Se la connessione finisce da sé (un altro agente ha preso il posto di questo), le corsie
-    chiudono il lavoro in corso e l'eccezione risale.
+    Le due si guardano a vicenda: quando una finisce da sé, si ferma anche l'altra. Se la
+    connessione finisce (un altro agente ha preso il posto di questo), le corsie chiudono il lavoro
+    in corso e l'eccezione risale. Se si fermano le corsie, l'agente si scollega subito invece di
+    continuare a confermare messaggi che nessuno elabora: l'errore risale, e il servizio lo fa
+    ripartire. Prima l'errore della connessione, poi quello delle corsie.
     """
     stop = stop or asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
     log.info("agente avviato")
-    lanes = asyncio.create_task(processor.run(stop))
+    lanes = asyncio.create_task(processor.run(stop), name="corsie")
+    connection = asyncio.create_task(link.run(stop), name="connessione")
+    alone = False  # le corsie si sono fermate senza che nessuno lo chiedesse
     try:
-        await link.run(stop)
+        await asyncio.wait((lanes, connection), return_when=asyncio.FIRST_COMPLETED)
+        alone = lanes.done() and not stop.is_set()
+        if alone:
+            log.error("le corsie si sono fermate: l'agente si scollega e si ferma")
     finally:
         stop.set()
-        await lanes
+        outcomes = await asyncio.gather(connection, lanes, return_exceptions=True)
         if getattr(processor, "reader", None) is not None:
             await processor.reader.close()
         for helper in ("big_files", "meanings"):
             if getattr(processor, helper, None) is not None:
                 await getattr(processor, helper).close()
         log.info("agente fermato")
+    for outcome in outcomes:
+        if isinstance(outcome, BaseException):
+            raise outcome
+    if alone:
+        raise LanesStopped("le corsie si sono fermate senza un errore")
 
 
 def main(argv=None):

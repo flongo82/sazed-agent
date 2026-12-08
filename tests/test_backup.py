@@ -58,6 +58,54 @@ class BackupTest(unittest.TestCase):
         self.assertEqual([p.name for p in (self.dir / "data").iterdir() if p.name.startswith(".backup")], [])
         self.assertEqual([p.name for p in final.parent.iterdir()], [final.name])  # nessun file a metà
 
+    def across_disks(self, last_step_fails=False):
+        """Come se la cartella fosse su un altro disco: il primo spostamento fallisce. Restituisce
+        i permessi del file nascosto mentre si scrive."""
+        moves, modes = [], []
+        replace, copyfileobj = os.replace, shutil.copyfileobj
+
+        def fake_replace(src, dst):
+            moves.append(Path(src).name)
+            if len(moves) == 1 or last_step_fails:
+                raise OSError(18, "Invalid cross-device link")
+            replace(src, dst)
+
+        def spy(raw, out, *args):
+            if isinstance(getattr(out, "name", None), int):  # il file nascosto, aperto da mkstemp
+                modes.append(stat.S_IMODE(os.fstat(out.fileno()).st_mode))
+            return copyfileobj(raw, out, *args)
+
+        backup.os.replace, backup.shutil.copyfileobj = fake_replace, spy
+        self.addCleanup(setattr, backup.os, "replace", replace)
+        self.addCleanup(setattr, backup.shutil, "copyfileobj", copyfileobj)
+        return moves, modes
+
+    def test_across_disks_the_hidden_copy_is_private_from_the_start_and_has_a_name_of_its_own(self):
+        folder = self.drive / "sazed"
+        folder.mkdir()
+        stale = folder / ".coppermind-2026-11-14.db.gz.part"  # lasciato da un'altra copia
+        stale.write_text("vecchio")
+        stale.chmod(0o644)
+        moves, modes = self.across_disks()
+        final, items, _ = self.run_on(14)
+        self.assertEqual(modes, [0o600])
+        self.assertEqual(len(moves), 2)
+        self.assertRegex(moves[1], r"^\.coppermind-2026-11-14\.db\.gz\..+\.part$")
+        self.assertNotEqual(moves[1], stale.name)
+        self.assertEqual((stat.S_IMODE(final.stat().st_mode), items), (0o600, 2))
+        self.assertEqual(gzip.decompress(final.read_bytes())[:16], b"SQLite format 3\x00")
+        self.assertEqual(stale.read_text(), "vecchio")  # gli altri file non si toccano
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted([stale.name, final.name]))
+
+    def test_across_disks_a_copy_that_fails_leaves_nothing_behind(self):
+        folder = self.drive / "sazed"
+        folder.mkdir()
+        self.across_disks(last_step_fails=True)
+        with self.assertRaises(OSError):
+            self.run_on(14)
+        self.assertEqual(list(folder.iterdir()), [])
+        self.assertEqual([p.name for p in (self.dir / "data").iterdir() if p.name.startswith(".backup")], [])
+
     def test_old_copies_go_beyond_keep_and_other_files_stay(self):
         self.config(self.drive / "sazed", keep=2)
         (self.drive / "sazed").mkdir()
