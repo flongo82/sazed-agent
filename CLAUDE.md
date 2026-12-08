@@ -156,7 +156,10 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
   `callback_query` e va nella corsia dei comandi; vale solo dalla stessa chat. Un elemento in
   errore non blocca gli altri.
 - `/bilancio` conta i messaggi dell'utente nel registro (l'ultima versione di ciascuno, comandi
-  esclusi) e le letture in coppermind (`retryable`: fallite per un problema passeggero). I suoi
+  esclusi) e le letture in coppermind (`retryable`: fallite per un problema passeggero). Un
+  elemento con le parole dell'utente (`note`) non conta né fra le letture da riprovare né fra
+  le fonti perse, e Mostrameli e Riprova tutti lo saltano: anche senza la fonte è custodito,
+  come per l'avviso che chiede due parole. Il Riprova sotto quell'avviso invece vale. I suoi
   pulsanti (`show:retry`, `retry:all`) e «Più indietro» (`show:retry:<message_id>:<tipo>:<n>`,
   un segno nella chat, non una posizione) vanno anch'essi nella corsia dei comandi.
 - Il codice salva, il modello interpreta: ingresso, link e file si custodiscono prima di

@@ -61,7 +61,8 @@ sazed cannot tell what something is about, and you wrote nothing with it, it say
 for a few words: they are kept with it. A message set aside after its attempts, or a source that
 could not be read because of a passing problem, comes with a Retry button that starts it over.
 `/bilancio` (`/balance`) counts the messages you sent, those processed, those to retry and the
-sources that cannot be recovered; with something to retry, it offers Retry all, and Show them,
+sources that cannot be recovered (a source you described in your own words is kept, and counts
+in neither); with something to retry, it offers Retry all, and Show them,
 which replies to each with its own Retry button, ten at a time from the most recent: tap the
 quote and the chat jumps to the message.
 

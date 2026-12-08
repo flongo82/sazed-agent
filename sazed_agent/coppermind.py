@@ -543,17 +543,22 @@ class Coppermind:
 
     def readings(self, chat_id):
         """Come sono andate le letture della chat: quante sono da riprovare (fallite per un problema
-        passeggero) e quante sono perse (fonte sparita, o illeggibile per sempre)."""
+        passeggero) e quante sono perse (fonte sparita, o illeggibile per sempre). Non conta un
+        elemento con le parole dell'utente: anche senza la sua fonte è custodito, e le parole
+        bastano a ritrovarlo."""
         retry, lost = self.db.execute(
             "SELECT COALESCE(SUM(extraction = 'failed' AND retryable), 0),"
             " COALESCE(SUM(extraction = 'unavailable' OR extraction = 'failed' AND NOT retryable), 0)"
-            " FROM items WHERE chat_id = ?", (chat_id,)).fetchone()
+            " FROM items WHERE chat_id = ? AND note IS NULL", (chat_id,)).fetchone()
         return {"retry": retry, "lost": lost}
 
     def to_retry(self, chat_id, limit=None):
-        """Gli elementi della chat la cui lettura è da riprovare, i più recenti per primi."""
+        """Gli elementi della chat la cui lettura è da riprovare, i più recenti per primi; non
+        quelli con le parole dell'utente, come in readings. Il loro Riprova, sotto l'avviso della
+        fonte non letta, vale ancora: read_again non guarda le parole."""
         rows = self.db.execute("SELECT * FROM items WHERE chat_id = ? AND extraction = 'failed' AND retryable"
-                               " ORDER BY sent_at DESC, id DESC LIMIT ?", (chat_id, -1 if limit is None else limit))
+                               " AND note IS NULL ORDER BY sent_at DESC, id DESC LIMIT ?",
+                               (chat_id, -1 if limit is None else limit))
         return [_item(r) for r in rows]
 
     def passages(self, item_id, text, limit=5):

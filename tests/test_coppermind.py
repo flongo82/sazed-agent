@@ -267,6 +267,28 @@ class Retryable(Base):
         self.assertFalse(self.memory.get(down.id).retryable)
         self.assertEqual(self.memory.to_retry(42), [])
 
+    def test_a_source_not_read_but_described_by_the_user_is_kept_not_to_retry_nor_lost(self):
+        def link(n):
+            return self.save(n, Draft("link", url=f"https://example.com/{n}"))[0].item
+        blocked, gone = link(10), link(11)
+        for _ in range(3):
+            self.memory.read_failed(blocked.id, "HTTP 429", (1, 1))
+        self.memory.read_failed(gone.id, "HTTP 410", (1, 1), final="unavailable")
+        self.assertEqual(self.memory.readings(42), {"retry": 1, "lost": 1})
+        # Alla richiesta di due parole, l'utente risponde con il titolo dell'articolo.
+        self.memory.comment(42, 20, day(2026, 11, 2), "Recensione di un e-reader tascabile", [blocked.id])
+        self.memory.comment(42, 21, day(2026, 11, 2), "un vecchio articolo sul riso", [gone.id])
+        self.assertEqual(self.memory.readings(42), {"retry": 0, "lost": 0})
+        self.assertEqual(self.memory.to_retry(42), [])
+        self.assertTrue(self.memory.get(blocked.id).retryable)  # la lettura resta quella che è stata
+        # Parole tolte (il messaggio modificato non ne parla più): torna da riprovare.
+        self.memory.comment(42, 20, day(2026, 11, 2), "Recensione di un e-reader tascabile", [])
+        self.assertEqual([i.id for i in self.memory.to_retry(42)], [blocked.id])
+        # Il Riprova sotto l'avviso vale anche con le parole.
+        self.memory.comment(42, 20, day(2026, 11, 2), "Recensione di un e-reader tascabile", [blocked.id])
+        self.assertTrue(self.memory.read_again(blocked.id, 42))
+        self.assertEqual(self.memory.get(blocked.id).extraction, "pending")
+
 
 class ReadAgain(Base):
     def test_only_a_failed_reading_of_the_same_chat_comes_back(self):
