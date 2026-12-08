@@ -29,7 +29,12 @@ punti che parlano di qualcosa.
 
 Luoghi (R8, dalla versione 7): una foto o un video può avere il luogo e il giorno dello scatto,
 dai dati della foto o dalle parole dell'utente, che valgono di più; il nome del luogo lo cerca chi
-legge la coda places_todo (Nominatim), e le sue risposte restano in geocodes.
+legge la coda places_todo (Nominatim), e le sue risposte restano in geocodes, con le chiavi di
+search_key e reverse_key.
+
+Un messaggio dimenticato (forget) non lascia tracce: via le sue righe, gli elementi che solo lui
+porta e le risposte di Nominatim di cui nessuno parla più; scrub() compatta l'indice del testo e
+svuota il WAL, e secure_delete azzera le pagine liberate.
 
 Ricerca: filtri esatti (tipo, piattaforma, sito, ingresso, date), che danno elenchi completi e
 il loro totale, più il testo con FTS5 (senza badare agli accenti, anche per inizio di parola).
@@ -337,7 +342,26 @@ def connect(path):
     db.execute("PRAGMA journal_mode=WAL")
     db.execute("PRAGMA synchronous=FULL")
     db.execute("PRAGMA busy_timeout=5000")
+    db.execute("PRAGMA secure_delete=ON")  # ciò che si cancella non resta nelle pagine liberate
     return db
+
+
+def search_key(words, language):
+    """La chiave in geocodes di un luogo detto, in una lingua."""
+    return f"search:{language}:{_said(words)}"
+
+
+def reverse_key(latitude, longitude, language):
+    """La chiave in geocodes del nome del posto a quelle coordinate, in una lingua."""
+    return f"reverse:{language}:{_spot(latitude, longitude)}"
+
+
+def _said(words):
+    return " ".join(str(words or "").split()).casefold()
+
+
+def _spot(latitude, longitude):
+    return f"{latitude:.4f},{longitude:.4f}"
 
 
 class transaction:
@@ -464,6 +488,11 @@ class Coppermind:
         with transaction(self.db):
             said = self.db.execute("SELECT item_id, brings, place, day FROM mentions WHERE chat_id = ?"
                                    " AND message_id = ? ORDER BY item_id", (chat_id, message_id)).fetchall()
+            spots = {r["id"]: (r["shot_latitude"], r["shot_longitude"]) for r in self.db.execute(
+                "SELECT id, shot_latitude, shot_longitude FROM items WHERE shot_latitude IS NOT NULL"
+                " AND shot_longitude IS NOT NULL AND (id IN (SELECT item_id FROM mentions WHERE chat_id = ?"
+                " AND message_id = ?) OR (chat_id = ? AND message_id = ?))",
+                (chat_id, message_id, chat_id, message_id))}
             self.db.execute("DELETE FROM mentions WHERE chat_id = ? AND message_id = ?", (chat_id, message_id))
             # anche un elemento che ha qui il suo riferimento senza una riga (non dovrebbe accadere)
             held = [r[0] for r in self.db.execute("SELECT id FROM items WHERE chat_id = ? AND message_id = ?",
@@ -481,7 +510,33 @@ class Coppermind:
                 if row is not None and (row["place"] is not None or row["day"] is not None):
                     self._locate(item_id, row["place"] is not None, row["day"] is not None, now)
                 changed.append(item_id)
+            self._unask({r["place"] for r in said if r["place"]}, {spots[i] for i in gone if i in spots})
         return gone, changed
+
+    def _unask(self, places, spots):
+        """Via da geocodes le risposte di Nominatim su luoghi detti (places) e punti delle foto
+        (spots) di cui nessun messaggio o elemento parla più, in ogni lingua."""
+        places = {_said(p) for p in places} - {_said(r[0]) for r in self.db.execute(
+            "SELECT place FROM mentions WHERE place IS NOT NULL UNION SELECT query FROM places_todo"
+            " WHERE query IS NOT NULL")}
+        spots = {_spot(*s) for s in spots} - {_spot(*r) for r in self.db.execute(
+            "SELECT shot_latitude, shot_longitude FROM items WHERE shot_latitude IS NOT NULL"
+            " AND shot_longitude IS NOT NULL")}
+        if not places and not spots:
+            return
+        for (query,) in self.db.execute("SELECT query FROM geocodes").fetchall():
+            kind, _, rest = query.partition(":")
+            key = rest.partition(":")[2]
+            if (kind == "search" and key in places) or (kind == "reverse" and key in spots):
+                self.db.execute("DELETE FROM geocodes WHERE query = ?", (query,))
+
+    def scrub(self):
+        """Via le tracce di ciò che si è cancellato: l'indice del testo si compatta (una
+        cancellazione vi lascia le parole finché i suoi pezzi non si fondono) e il WAL si svuota
+        (vi restano le pagine di prima). Le pagine liberate le azzera secure_delete. Fuori da una
+        transazione."""
+        self.db.execute("INSERT INTO items_fts (items_fts) VALUES ('optimize')")
+        self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     def outcomes(self, chat_id, message_id, drafts):
         """L'esito di un salvataggio già fatto, senza scrivere nulla: serve anche dopo un arresto."""

@@ -2,6 +2,7 @@
 risposte alle domande, /stato, tentativi, errori, ripresa dopo un arresto."""
 
 import asyncio
+import json
 import logging
 import shutil
 import tempfile
@@ -1277,6 +1278,43 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(1.5)  # la trascrizione finisce, a messaggio dimenticato
         self.assertEqual((self.items(), self.state(1)), ([], "done"))
         self.assertEqual((self.claude.messages("interpret"), self.claude.messages("describe")), ([], []))
+
+    async def test_a_forgotten_voice_message_leaves_no_words_anywhere(self):
+        self.telegram.file("v", b"OggS voce")
+        p = self.with_claude(listener=FakeListener("parole qwxyzzy registrate per sbaglio"))
+        self.claude.on("interpret", lambda m: interpretation(note=m["current"]["spoken"]))
+        await self.start(p)
+        await self.send(p, update(1, voice={"file_id": "v", "file_unique_id": "V", "duration": 3}, date=int(time.time())))
+        self.assertIn("qwxyzzy", repr(self.journal.get(1).interpretation))  # le parole dette, annotate per il filo
+        self.assertEqual(len(self.items()), 1)
+        asked = await self.ask_to_forget(p, 2, 10)
+        await self.send(p, tap(3, "forget:yes:10:20", asked))
+        entry = self.journal.get(1)
+        self.assertEqual(set(entry.update["message"]), {"message_id", "date", "chat", "from"})
+        self.assertEqual((entry.interpretation, self.items()), (None, []))
+        for path in sorted(self.dir.glob("coppermind.db*")):
+            self.assertNotIn(b"qwxyzzy", path.read_bytes(), path.name)
+
+    async def test_a_forgotten_message_stays_out_of_the_thread_and_its_edits_are_born_forgotten(self):
+        p = self.with_claude()
+        self.claude.on("interpret", lambda m: interpretation(note=m["current"]["words"]))
+        await self.start(p)
+        await self.send(p, update(1, "una nota sbagliata", date=int(time.time()) - 49 * 3600))  # resta in chat
+        asked = await self.ask_to_forget(p, 2, 10)
+        await self.send(p, tap(3, "forget:yes:10:20", asked))
+        edit = update(4, "una nota ancora sbagliata", edited=True)
+        edit["edited_message"]["message_id"] = 10
+        await self.send(p, edit)
+        self.assertEqual((self.items(), len(self.claude.messages("interpret"))), ([], 1))
+        # una modifica registrata da una versione di prima, non segnata: la corsia la chiude e la svuota
+        self.journal.db.execute("UPDATE inbox SET forgotten_at = NULL, state = 'received', payload = ? WHERE update_id = 4",
+                                (json.dumps(edit),))
+        p.notify()
+        await self.until(lambda: self.state(4) == "done")
+        self.assertNotIn("text", self.journal.get(4).update["edited_message"])
+        await self.send(p, update(5, "e questa?", reply_to_message=replying(10)))
+        last = self.claude.messages("interpret")[-1]
+        self.assertEqual((last["current"]["words"], [m["message"] for m in last["conversation"]]), ("e questa?", []))
 
     async def test_an_old_or_foreign_tap_retries_nothing(self):
         self.telegram.rule(lambda m, prm: 400 if text_has("non conosco")(m, prm) else None)

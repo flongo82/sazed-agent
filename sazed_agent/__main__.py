@@ -103,6 +103,7 @@ def run(config_path):
         journal = Journal(config.journal_path)
         try:
             listener, reader, memory = listener_for(config), Reader(), Coppermind(journal.db)
+            memory.scrub()  # ciò che si è cancellato prima non lascia tracce nell'indice né nel WAL
             processor = Processor(journal, Telegram(config.telegram_api_base, bot_token), config.bot_name,
                                   config.language, config.reactions, config.retry_delays,
                                   memory=memory, claude=claude_for(config), reader=reader,

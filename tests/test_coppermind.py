@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from sazed_agent.coppermind import (COLUMNS_5, SCHEMA, Coppermind, CoppermindError, Draft, Link, _statements,
-                                    parse_link)
+                                    parse_link, reverse_key, search_key)
 from sazed_agent.journal import Journal, JournalError
 from tests.fake_meanings import vector
 
@@ -194,6 +194,18 @@ class Saving(Base):
         count = lambda table: self.journal.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
         self.assertEqual((count("meanings"), count("mentions")), (0, 1))
         self.assertEqual(self.memory.forget(42, 10), ([], []))  # rifatto, nulla cambia
+
+    def test_a_forgotten_message_leaves_no_trace_in_the_files(self):
+        self.save(5, Draft("note", note="riso carnaroli da comprare"))
+        self.save(10, Draft("note", note="parole qwxyzzy per sbaglio"))
+        self.assertEqual(self.journal.db.execute("PRAGMA secure_delete").fetchone()[0], 1)
+        self.memory.forget(42, 10)
+        self.memory.scrub()
+        files = sorted(self.dir.glob("coppermind.db*"))
+        self.assertTrue(files)
+        for path in files:
+            self.assertNotIn(b"qwxyzzy", path.read_bytes(), path.name)
+        self.assertEqual(self.memory.search("riso").total, 1)  # l'indice compattato funziona
 
     def test_a_forgotten_message_leaves_a_link_that_another_message_brings(self):
         [first] = [o.item for o in self.save(10, Draft("link", url="https://example.com/stesso", note="primo"),
@@ -695,6 +707,26 @@ class Places(Base):
         self.assertEqual((item.latitude, item.place_source, item.taken_at, item.note),
                          (37.0755, "photo", day(2026, 8, 12), None))
         self.assertEqual(self.memory.next_place().source, "photo")
+
+    def test_a_forgotten_message_takes_away_what_nominatim_said_of_its_places(self):
+        a, b = self.photo(10, "A"), self.photo(11, "B")
+        self.memory.photo_place(a.id, 37.0755, 15.2866, None)
+        self.say(a.id, "Siracusa", message_id=20)
+        self.say(b.id, "Noto", message_id=21)
+        self.say(a.id, " noto ", message_id=22)
+        keys = [search_key("Siracusa", "it"), search_key("Noto", "it"), search_key("Noto", "en"),
+                reverse_key(37.0755, 15.2866, "it"), search_key("Roma", "it")]
+        for key in keys:
+            self.memory.keep_geocode(key, {"name": key})
+        kept = lambda: [k for k in keys if self.memory.geocode(k)[0]]
+        self.memory.forget(42, 20)
+        self.assertEqual(kept(), keys[1:])        # Siracusa non la dice più nessuno
+        self.memory.forget(42, 22)
+        self.assertEqual(kept(), keys[1:])        # Noto la dice ancora il messaggio 21
+        self.memory.forget(42, 10)
+        self.assertEqual(kept(), keys[1:3] + keys[4:])  # la foto non c'è più, né il nome del suo punto
+        self.memory.forget(42, 21)
+        self.assertEqual(kept(), keys[4:])        # Roma non era di questi messaggi
 
     def test_a_comment_rewritten_keeps_place_until_its_words_are_read_again(self):
         photo = self.photo()

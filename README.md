@@ -73,8 +73,12 @@ quote and the chat jumps to the message.
 for confirmation; after your Yes the message is gone from coppermind (the items only it brought,
 its words, what it said about places and days) and from the conversation it remembers, and it
 disappears from the chat with sazed's replies to it, the command and the question: as if it
-never arrived. Telegram lets bots delete messages for 48 hours only: an older message is
-forgotten all the same, and sazed tells you to delete it yourself.
+never arrived. Nothing of its content stays on disk: the local journal keeps only the numbers,
+date and sender that recognise a redelivery or a later edit (which arrives already forgotten),
+the text index is compacted, the WAL emptied and freed pages zeroed (`secure_delete`), and
+Nominatim's answers about places nobody mentions any more are dropped. Copies made before stay
+until the backup rotation replaces them. Telegram lets bots delete messages for 48 hours only:
+an older message is forgotten all the same, and sazed tells you to delete it yourself.
 
 **Knows where and when photos were taken.** Send a photo as a file and its data (EXIF, from
 JPEG or an iPhone's HEIC) give the place and the moment it was taken; sent as a photo, Telegram

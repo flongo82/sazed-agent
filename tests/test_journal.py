@@ -215,6 +215,64 @@ class JournalTest(unittest.TestCase):
         self.assertEqual(self.journal.set_aside(42), [])
         self.assertFalse(self.journal.reopen(1, 42))
 
+    def test_a_forgotten_message_keeps_only_what_recognises_it(self):
+        first = update(1, "parole qwxyzzy per sbaglio")
+        first["message"]["date"] = 900
+        self.journal.record(1, first, "acquisition")
+        self.journal.set_links(1, {"https://t.co/q": "https://example.com/qwxyzzy"})
+        self.journal.set_interpretation(1, {"spoken": "parole qwxyzzy dette"})
+        self.journal.add_unknown(1, 5, "unreadable")
+        self.journal.set_reply(1, 500, "risposta su qwxyzzy", send_back=(5,))
+        self.journal.retry_later(1, "errore su qwxyzzy", DELAYS)
+        self.assertTrue(self.journal.forget(42, 2))
+        fields = ("interpretation", "links", "reply_text", "send_back", "unknown", "last_error")
+        entry = self.journal.get(1)
+        self.assertEqual(entry.update, {"update_id": 1, "message": {
+            "message_id": 2, "date": 900, "chat": {"id": 42, "type": "private"}, "from": {"id": 42, "first_name": "Ada"}}})
+        self.assertEqual([getattr(entry, f) for f in fields], [None, None, None, (), None, None])
+        self.assertEqual((entry.reply_message_id, entry.state), (500, "done"))
+        # un tentativo ancora in corso non riscrive nulla: della risposta resta solo il numero
+        self.journal.set_interpretation(1, {"spoken": "parole qwxyzzy dette"})
+        self.journal.set_links(1, {"https://t.co/q": "https://example.com/qwxyzzy"})
+        self.journal.add_unknown(1, 6, "unreadable")
+        self.journal.set_reply(1, 501, "risposta su qwxyzzy", send_back=(6,))
+        entry = self.journal.get(1)
+        self.assertEqual([getattr(entry, f) for f in fields], [None, None, None, (), None, None])
+        self.assertEqual(entry.reply_message_id, 501)
+        row = self.journal.db.execute("SELECT * FROM inbox WHERE update_id = 1").fetchone()
+        self.assertNotIn("qwxyzzy", repr(tuple(row)))
+
+    def test_an_edit_of_a_forgotten_message_is_born_forgotten(self):
+        self.journal.record(1, update(1, "per sbaglio"), "acquisition")
+        self.journal.forget(42, 2)
+        edited = {"update_id": 3, "edited_message": dict(update(1)["message"], text="ancora per sbaglio",
+                                                          edit_date=1100)}
+        self.assertTrue(self.journal.record(3, edited, "acquisition"))
+        entry = self.journal.get(3)
+        self.assertEqual((entry.state, self.journal.forgotten(entry)), ("done", True))
+        self.assertEqual(entry.update["edited_message"], {"message_id": 2, "chat": {"id": 42, "type": "private"},
+                                                          "from": {"id": 42, "first_name": "Ada"}, "edit_date": 1100})
+        self.assertEqual(self.journal.due("acquisition"), [])
+        self.journal.record(4, dict(update(1, "lo stesso numero, in un'altra chat", chat=7), update_id=4), "acquisition")
+        self.assertEqual((self.journal.get(4).state, self.journal.forgotten(self.journal.get(4))), ("received", False))
+
+    def test_messages_forgotten_before_lose_their_content_when_the_journal_opens(self):
+        self.journal.record(1, update(1, "per sbaglio"), "acquisition")
+        self.journal.set_interpretation(1, {"spoken": "parole dette"})
+        self.journal.db.execute("UPDATE inbox SET forgotten_at = 1000, state = 'done'")  # come la versione di prima
+        self.journal.close()
+        self.journal = Journal(self.path, clock=self.clock)
+        self.addCleanup(self.journal.close)
+        entry = self.journal.get(1)
+        self.assertEqual((entry.update["message"].get("text"), entry.interpretation), (None, None))
+
+    def test_a_reply_too_old_to_delete_stays_so_after_forgetting(self):
+        self.journal.record(1, update(1), "acquisition")
+        self.journal.set_reply(1, 500)
+        self.clock.now += 48 * 3600 + 1
+        self.journal.forget(42, 2)  # cambia updated_at, non l'età della risposta
+        self.assertEqual(self.journal.replies_to(42, 2), [])
+
     def test_the_replies_of_sazed_are_noted_for_48_hours(self):
         self.journal.record(1, update(1), "acquisition")
         self.journal.set_reply(1, 500)                # la risposta registrata

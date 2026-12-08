@@ -14,6 +14,7 @@ import time
 from dataclasses import asdict, dataclass
 from urllib.parse import urlencode
 
+from .coppermind import reverse_key, search_key
 from .lookup import USER_AGENT
 
 BASE = "https://nominatim.openstreetmap.org"
@@ -40,14 +41,14 @@ class Places:
         if not words:
             return None
         query = {"q": words, "format": "jsonv2", "addressdetails": 1, "limit": 1, "accept-language": language}
-        return await self._ask(f"search:{language}:{words.casefold()}", f"{BASE}/search?{urlencode(query)}", list)
+        return await self._ask(search_key(words, language), f"{BASE}/search?{urlencode(query)}", list)
 
     async def reverse(self, latitude, longitude, language):
         """Il nome del posto a queste coordinate (al livello di un quartiere o di un paese), o None."""
         query = {"lat": f"{latitude:.6f}", "lon": f"{longitude:.6f}", "format": "jsonv2", "addressdetails": 1,
                  "zoom": 14, "accept-language": language}
-        return await self._ask(f"reverse:{language}:{latitude:.4f},{longitude:.4f}",
-                               f"{BASE}/reverse?{urlencode(query)}", dict)
+        return await self._ask(reverse_key(latitude, longitude, language), f"{BASE}/reverse?{urlencode(query)}",
+                               dict)
 
     async def _ask(self, key, url, kind):
         known, result = self.memory.geocode(key)

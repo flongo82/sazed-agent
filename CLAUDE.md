@@ -175,11 +175,17 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
   comandi: sazed chiede conferma in risposta a quel messaggio (pulsanti `forget:yes|no:<messaggio>:
   <comando>`). Con il Sì il messaggio esce da coppermind (`forget()`: gli elementi che porta solo
   lui, le sue parole, luogo e giorno detti) e dal registro (`forgotten_at` su tutte le versioni:
-  fuori da filo, bilancio e Riprova; un tentativo in corso non scrive più e non cambia più stato),
-  poi dalla chat con le risposte di sazed (annotate in `replies` da `Telegram.on_sent`), il
-  comando e la domanda. Oltre le 48 ore Telegram non lascia cancellare: il messaggio resta in
-  chat e la domanda diventa un avviso che lo dice. Senza risposta a un messaggio sazed spiega
-  come si fa; un messaggio che non custodisce non ha nulla da dimenticare.
+  fuori da filo, bilancio e Riprova, anche come messaggio a cui l'utente risponde; un tentativo in
+  corso non scrive più e non cambia più stato), poi dalla chat con le risposte di sazed (annotate
+  in `replies` da `Telegram.on_sent`), il comando e la domanda. Del contenuto non resta nulla su
+  disco: le righe del registro tengono solo `BARE` (numeri, data, chat, mittente) e svuotano
+  `EMPTIED` (anche all'apertura, per quelle di prima), una modifica che arriva dopo nasce
+  dimenticata, `scrub()` compatta l'indice FTS e svuota il WAL (anche all'avvio), `secure_delete`
+  azzera le pagine liberate e `_unask` toglie da `geocodes` i luoghi di cui nessuno parla più (le
+  chiavi le fa coppermind: `search_key`, `reverse_key`). Le copie di backup di prima restano
+  finché la rotazione non le sostituisce. Oltre le 48 ore Telegram non lascia cancellare: il
+  messaggio resta in chat e la domanda diventa un avviso che lo dice. Senza risposta a un
+  messaggio sazed spiega come si fa; un messaggio che non custodisce non ha nulla da dimenticare.
 - Il codice salva, il modello interpreta: ingresso, link e file si custodiscono prima di
   chiamare Claude; Claude restituisce come dati strutturati a che cosa servono le parole e la
   descrizione di ciò che si è letto; il codice controlla (elementi solo fra quelli mostrati) e

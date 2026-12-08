@@ -15,8 +15,11 @@ conversazione (recent), con i file che la risposta rimanda dopo di sé (send_bac
 
 Un messaggio mandato per sbaglio si dimentica (forget): tutte le sue versioni restano, segnate
 con forgotten_at, ma escono dal filo e dal bilancio, e un tentativo ancora in corso non cambia
-più il loro stato. I messaggi di sazed in risposta a uno dell'utente si annotano (note_sent),
-per toglierli dalla chat insieme a lui.
+più il loro stato. Restano solo per riconoscere un doppione o una modifica, che nasce già
+dimenticata: del messaggio si tengono numeri, data, chat e mittente (BARE), e si cancellano
+parole, file, interpretazione, link, risposta ed errori (EMPTIED), anche quelli che un tentativo
+in corso proverebbe a scrivere dopo. I messaggi di sazed in risposta a uno dell'utente si
+annotano (note_sent), per toglierli dalla chat insieme a lui.
 """
 
 import json
@@ -75,6 +78,11 @@ LATEST = ("i.lane = 'acquisition' AND i.chat_id = ? AND i.message_id IS NOT NULL
           "SELECT update_id FROM inbox WHERE chat_id = i.chat_id AND message_id = i.message_id"
           " ORDER BY received_at DESC, update_id DESC LIMIT 1)")
 
+# Di un messaggio dimenticato restano solo questi campi: bastano a riconoscerlo e a salutare chi
+# l'ha scritto (nome e lingua) se il Sì va ripetuto. E queste colonne si svuotano.
+BARE = ("message_id", "date", "edit_date", "chat", "from")
+EMPTIED = ("interpretation", "links", "reply_text", "send_back", "unknown", "last_error")
+
 # Colonne aggiunte dopo la prima versione: i registri di prima le ricevono all'avvio.
 ADDED = {"interpretation": "TEXT", "links": "TEXT", "reply_text": "TEXT", "send_back": "TEXT", "unknown": "TEXT",
          "reply_parts": "INTEGER NOT NULL DEFAULT 1", "forgotten_at": "REAL"}
@@ -115,6 +123,8 @@ class Journal:
             if column not in existing:
                 self.db.execute(f"ALTER TABLE inbox ADD COLUMN {column} {kind}")  # registri di prima
         self.db.executescript(SCHEMA)
+        with self.transaction():  # i messaggi dimenticati prima che il registro li svuotasse
+            self._empty("forgotten_at IS NOT NULL", ())
 
     def close(self):
         self.db.close()
@@ -137,6 +147,14 @@ class Journal:
                 (update["update_id"], queue_id, now, (msg.get("chat") or {}).get("id"),
                  msg.get("message_id"), lane, now, now, json.dumps(update, ensure_ascii=False)),
             )
+            if cur.rowcount == 1 and lane == "acquisition" and self.db.execute(
+                    "SELECT 1 FROM inbox WHERE lane = 'acquisition' AND chat_id = ? AND message_id = ?"
+                    " AND forgotten_at IS NOT NULL LIMIT 1",
+                    ((msg.get("chat") or {}).get("id"), msg.get("message_id"))).fetchone():
+                # una modifica di un messaggio dimenticato: nasce dimenticata, senza contenuto
+                self.db.execute("UPDATE inbox SET forgotten_at = ?, state = 'done' WHERE update_id = ?",
+                                (now, update["update_id"]))
+                self._empty("update_id = ?", (update["update_id"],))
         return cur.rowcount == 1
 
     def get(self, update_id):
@@ -198,15 +216,30 @@ class Journal:
 
     def forget(self, chat_id, message_id):
         """L'utente chiede di dimenticare un suo messaggio: tutte le versioni si chiudono (quelle
-        in errore restano tali) e da qui in poi nessun tentativo cambia il loro stato. Rifatto non
-        cambia nulla. False se il messaggio non è fra quelli custoditi (comandi esclusi)."""
+        in errore restano tali) e perdono il contenuto, e da qui in poi nessun tentativo cambia il
+        loro stato né vi scrive. Rifatto non cambia nulla. False se il messaggio non è fra quelli
+        custoditi (comandi esclusi)."""
         now = self.clock()
+        where, params = "lane = 'acquisition' AND chat_id = ? AND message_id = ?", (chat_id, message_id)
         with self.transaction():
             cur = self.db.execute(
                 "UPDATE inbox SET forgotten_at = COALESCE(forgotten_at, ?),"
-                " state = CASE WHEN state IN ('done', 'failed') THEN state ELSE 'done' END, updated_at = ?"
-                " WHERE lane = 'acquisition' AND chat_id = ? AND message_id = ?", (now, now, chat_id, message_id))
+                " state = CASE WHEN state IN ('done', 'failed') THEN state ELSE 'done' END,"
+                f" updated_at = ? WHERE {where}", (now, now, *params))
+            self._empty(where, params)
         return cur.rowcount > 0
+
+    def _empty(self, where, params):
+        """Le righe dimenticate fra quelle scelte (where) perdono il contenuto: del messaggio resta
+        BARE, le colonne EMPTIED si svuotano. Va chiamato in una transazione."""
+        rows = self.db.execute(f"SELECT update_id, payload, {', '.join(EMPTIED)} FROM inbox"
+                               f" WHERE ({where}) AND forgotten_at IS NOT NULL", params).fetchall()
+        emptied = ", ".join(f"{column} = NULL" for column in EMPTIED)
+        for row in rows:
+            bare = _bare(row["payload"])
+            if bare != row["payload"] or any(row[column] is not None for column in EMPTIED):
+                self.db.execute(f"UPDATE inbox SET payload = ?, {emptied} WHERE update_id = ?",
+                                (bare, row["update_id"]))
 
     def forgotten(self, entry):
         """True se l'utente ha chiesto di dimenticare il messaggio di questo ingresso."""
@@ -235,14 +268,15 @@ class Journal:
 
     def replies_to(self, chat_id, message_id):
         """I messaggi di sazed in risposta a quel messaggio, ancora cancellabili (le ultime 48 ore):
-        quelli annotati e le prime parti delle risposte registrate."""
+        quelli annotati e le prime parti delle risposte registrate (di un messaggio arrivato nelle
+        ultime 48 ore: la risposta segue di poco, e updated_at cambia anche quando lo si dimentica)."""
         since = self.clock() - DELETE_WINDOW
         ids = {r[0] for r in self.db.execute(
             "SELECT message_id FROM replies WHERE chat_id = ? AND reply_to = ? AND sent_at >= ?",
             (chat_id, message_id, since))}
         ids |= {r[0] for r in self.db.execute(
             "SELECT reply_message_id FROM inbox WHERE chat_id = ? AND message_id = ? AND reply_message_id IS NOT NULL"
-            " AND updated_at >= ?", (chat_id, message_id, since))}
+            " AND received_at >= ?", (chat_id, message_id, since))}
         return sorted(ids)
 
     def of_reply(self, chat_id, message_id):
@@ -279,9 +313,11 @@ class Journal:
         """Annota il message_id della risposta appena Telegram lo restituisce, il suo testo e gli
         elementi di cui rimanda il messaggio originale."""
         with self.transaction():
-            self.db.execute(
-                "UPDATE inbox SET reply_message_id = ?, reply_text = COALESCE(?, reply_text),"
-                " send_back = COALESCE(?, send_back), updated_at = ? WHERE update_id = ?",
+            self.db.execute(  # di un messaggio dimenticato si annota solo il numero della risposta
+                "UPDATE inbox SET reply_message_id = ?,"
+                " reply_text = CASE WHEN forgotten_at IS NULL THEN COALESCE(?, reply_text) END,"
+                " send_back = CASE WHEN forgotten_at IS NULL THEN COALESCE(?, send_back) END,"
+                " updated_at = ? WHERE update_id = ?",
                 (reply_message_id, text, json.dumps(list(send_back)) if send_back else None, self.clock(),
                  update_id),
             )
@@ -293,20 +329,20 @@ class Journal:
         with self.transaction():
             row = self.db.execute("SELECT unknown FROM inbox WHERE update_id = ?", (update_id,)).fetchone()
             unknown = dict(json.loads(row["unknown"]) if row and row["unknown"] else {}, **{str(item_id): reason})
-            self.db.execute("UPDATE inbox SET unknown = ?, updated_at = ? WHERE update_id = ?",
+            self.db.execute("UPDATE inbox SET unknown = ?, updated_at = ? WHERE update_id = ? AND forgotten_at IS NULL",
                             (json.dumps(unknown), self.clock(), update_id))
 
     def set_links(self, update_id, links):
         """Annota gli indirizzi veri dei link brevi del messaggio (link breve → indirizzo)."""
         with self.transaction():
-            self.db.execute("UPDATE inbox SET links = ?, updated_at = ? WHERE update_id = ?",
+            self.db.execute("UPDATE inbox SET links = ?, updated_at = ? WHERE update_id = ? AND forgotten_at IS NULL",
                             (json.dumps(links, ensure_ascii=False), self.clock(), update_id))
 
     def set_interpretation(self, update_id, interpretation):
         """Annota ciò che il modello ha capito del messaggio, come dizionario JSON."""
         with self.transaction():
             self.db.execute(
-                "UPDATE inbox SET interpretation = ?, updated_at = ? WHERE update_id = ?",
+                "UPDATE inbox SET interpretation = ?, updated_at = ? WHERE update_id = ? AND forgotten_at IS NULL",
                 (json.dumps(interpretation, ensure_ascii=False), self.clock(), update_id),
             )
 
@@ -429,6 +465,16 @@ def _states(states):
     if states is None:
         return "", ()
     return f" AND state IN ({', '.join('?' * len(states))})", tuple(states)
+
+
+def _bare(payload):
+    """Di un messaggio dimenticato, ciò che resta dell'update di Telegram: i campi BARE."""
+    update = json.loads(payload)
+    bare = {"update_id": update.get("update_id")}
+    for key in ("message", "edited_message"):
+        if isinstance(update.get(key), dict):
+            bare[key] = {k: v for k, v in update[key].items() if k in BARE}
+    return json.dumps(bare, ensure_ascii=False)
 
 
 def _entry(row):

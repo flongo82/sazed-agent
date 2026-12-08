@@ -387,6 +387,7 @@ class Processor:
         tentativo rimandato riscriverebbe la versione vecchia sopra la modifica. True se chiusa.
         Lo stesso per un messaggio che l'utente ha chiesto di dimenticare: è già chiuso."""
         if self.journal.forgotten(entry):
+            self.journal.forget(entry.chat_id, entry.message_id)  # anche questa versione, se è arrivata dopo
             log.info("elemento %s dimenticato su richiesta: chiuso senza scrivere", entry.update_id)
             return True
         if not self.journal.newer(entry):
@@ -426,7 +427,8 @@ class Processor:
         if reading.reply_to and all(e.message_id != reading.reply_to for e in past):
             replied = (self.journal.of_message(entry.chat_id, reading.reply_to)
                        or self.journal.of_reply(entry.chat_id, reading.reply_to))  # una risposta a sazed
-            if replied is not None and replied.received_at < entry.received_at:
+            if (replied is not None and replied.received_at < entry.received_at
+                    and not self.journal.forgotten(replied)):  # uno dimenticato non torna nel filo
                 past.append(replied)
         latest = {}
         for e in sorted(past, key=lambda e: (e.received_at, e.update_id)):
@@ -1047,6 +1049,7 @@ class Processor:
             return
         self.journal.forget(chat_id, target)
         gone, changed = self.memory.forget(chat_id, target)
+        self.memory.scrub()
         self.wake["meaning"].set()
         self.wake["places"].set()
         log.info("messaggio dimenticato su richiesta: %d elementi tolti, %d cambiati", len(gone), len(changed))
