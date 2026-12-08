@@ -121,6 +121,11 @@ def tap(update_id, data, notice_id, chat=42):
         "message": {"message_id": notice_id, "chat": {"id": chat, "type": "private"}}, "data": data}}
 
 
+def replying(message_id):
+    """Il messaggio a cui Ada risponde (reply_to_message)."""
+    return {"message_id": message_id, "chat": {"id": 42, "type": "private"}, "from": {"id": 42, "first_name": "Ada"}}
+
+
 def text_has(fragment):
     return lambda method, params: method == "sendMessage" and fragment in params.get("text", "")
 
@@ -1146,8 +1151,132 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
 
     def test_taps_and_the_balance_go_to_the_quick_lane(self):
         self.assertEqual([lane_for(u) for u in (tap(1, "retry:message:1", 9000), update(2, "/bilancio"),
-                                                update(3, "/balance@sazed_bot"), update(4, "ciao"))],
-                         ["commands", "commands", "commands", "acquisition"])
+                                                update(3, "/balance@sazed_bot"), update(4, "ciao"),
+                                                update(5, "/dimentica"), update(6, "/forget"))],
+                         ["commands", "commands", "commands", "acquisition", "commands", "commands"])
+
+    # --- dimenticare un messaggio mandato per sbaglio ---
+
+    async def send(self, p, *updates):
+        for upd in updates:
+            self.record(p, upd)
+            await self.until(lambda: self.state(upd["update_id"]) == "done")
+
+    async def ask_to_forget(self, p, update_id, target):
+        """Ada risponde al messaggio target con /dimentica: il message_id della domanda di sazed."""
+        await self.send(p, update(update_id, "/dimentica", reply_to_message=replying(target), date=int(time.time())))
+        return self.journal.get(update_id).reply_message_id
+
+    def deleted(self):
+        return [sorted(prm["message_ids"]) for _, prm in self.telegram.ok_calls("deleteMessages")]
+
+    async def test_a_message_sent_by_mistake_is_forgotten_from_memory_and_chat_after_a_yes(self):
+        now = int(time.time())
+        p = await self.start()
+        await self.send(p, update(1, "https://example.com/giusto", date=now),
+                        update(2, "https://example.com/sbagliato", date=now))
+        asked = await self.ask_to_forget(p, 3, 20)
+        [question] = [prm for _, prm in self.telegram.ok_calls("sendMessage") if "dimentico" in prm["text"]]
+        self.assertEqual(question["text"], "Ciao Ada, dimentico questo messaggio? Lo tolgo dalla memoria e dalla chat, "
+                                           "insieme alle mie risposte, come se non fosse mai arrivato.")
+        self.assertEqual(question["reply_parameters"]["message_id"], 20)  # la citazione dice quale
+        self.assertEqual([b["callback_data"] for b in question["reply_markup"]["inline_keyboard"][0]],
+                         ["forget:yes:20:30", "forget:no:20:30"])
+        self.assertEqual(len(self.items()), 2)  # prima del sì non cambia nulla
+        await self.send(p, tap(4, "forget:yes:20:30", asked))
+        self.assertEqual([i.url for i in self.items()], ["https://example.com/giusto"])
+        self.assertTrue(self.journal.forgotten(self.journal.get(2)))
+        self.assertEqual(sum(self.journal.balance(42).values()), 1)
+        self.assertEqual([e.update_id for e in self.journal.recent(42, time.time() + 1, 0, 10)], [1])
+        self.assertEqual(self.deleted(), [sorted([20, 30, asked])])
+        self.assertEqual(self.telegram.ok_calls("answerCallbackQuery")[-1][1]["text"], "Dimenticato.")
+        await self.send(p, tap(5, "forget:yes:20:30", asked))  # un secondo tocco non fa danni
+        self.assertEqual(len(self.items()), 1)
+
+    async def test_the_answers_of_sazed_go_with_the_message_they_answered(self):
+        p = self.with_claude()
+        self.claude.on("interpret", lambda m: interpretation(question=m["current"]["words"]))
+        self.claude.on("answer", lambda messages: "un pizzico.")
+        await self.handle(update(1, "quanto sale nella pasta?", date=int(time.time())), processor=p)
+        answer = self.journal.get(1).reply_message_id
+        asked = await self.ask_to_forget(p, 2, 10)
+        await self.send(p, tap(3, "forget:yes:10:20", asked))
+        self.assertEqual(self.deleted(), [sorted([10, 20, asked, answer])])
+        self.assertEqual(self.journal.recent(42, time.time() + 1, 0, 10), [])  # Claude non lo vedrà più nel filo
+
+    async def test_a_no_keeps_the_message_and_tidies_the_chat(self):
+        p = await self.start()
+        await self.send(p, update(1, "https://example.com/ricetta/1", date=int(time.time())))
+        asked = await self.ask_to_forget(p, 2, 10)
+        await self.send(p, tap(3, "forget:no:10:20", asked))
+        self.assertEqual(len(self.items()), 1)
+        self.assertFalse(self.journal.forgotten(self.journal.get(1)))
+        self.assertEqual(self.deleted(), [sorted([20, asked])])
+        self.assertEqual(self.telegram.ok_calls("answerCallbackQuery")[-1][1]["text"], "Va bene, lo tengo.")
+
+    async def test_forget_says_how_without_a_reply_and_finds_nothing_in_what_it_does_not_keep(self):
+        p = await self.start()
+        await self.send(p, update(1, "/dimentica"), update(2, "/bilancio"))
+        await self.ask_to_forget(p, 3, 9000)  # un messaggio di sazed
+        await self.ask_to_forget(p, 4, 20)    # un comando
+        replies = self.replies()
+        self.assertEqual(replies[0], "Ciao Ada, per farmi dimenticare un messaggio, rispondigli con /dimentica: "
+                                     "ti chiederò conferma.")
+        nothing = "Ciao Ada, quel messaggio non è fra quelli che custodisco: non c'è nulla da dimenticare."
+        self.assertEqual(replies[2:], [nothing, nothing])
+        self.assertFalse(any(prm.get("reply_markup") for _, prm in self.telegram.ok_calls("sendMessage")
+                             if prm["text"] in (replies[0], nothing)))
+        self.assertEqual(self.deleted(), [])
+
+    async def test_a_message_older_than_48_hours_is_forgotten_but_stays_in_the_chat(self):
+        p = await self.start()
+        await self.send(p, update(1, "https://example.com/ricetta/1", date=int(time.time()) - 49 * 3600))
+        self.assertEqual(len(self.items()), 1)
+        asked = await self.ask_to_forget(p, 2, 10)
+        await self.send(p, tap(3, "forget:yes:10:20", asked))
+        self.assertEqual(self.items(), [])
+        self.assertEqual(self.deleted(), [[20]])  # solo il comando: messaggio e domanda restano
+        [(_, edit)] = self.telegram.ok_calls("editMessageText")
+        self.assertEqual((edit["message_id"], edit["text"]), (asked, (
+            "Ciao Ada, l'ho dimenticato. Il messaggio ha più di 48 ore e Telegram non mi lascia toglierlo dalla "
+            "chat: puoi cancellarlo tu.")))
+
+    async def test_a_message_telegram_will_not_delete_is_forgotten_all_the_same(self):
+        p = await self.start()
+        await self.send(p, update(1, "https://example.com/ricetta/1", date=int(time.time())))
+        self.assertEqual(len(self.items()), 1)
+        asked = await self.ask_to_forget(p, 2, 10)
+        self.telegram.fail("deleteMessages", 400)
+        await self.send(p, tap(3, "forget:yes:10:20", asked))
+        self.assertEqual(self.items(), [])
+        [(_, edit)] = self.telegram.ok_calls("editMessageText")
+        self.assertEqual(edit["text"], "Ciao Ada, l'ho dimenticato, ma Telegram non mi ha lasciato toglierlo dalla "
+                                       "chat: puoi cancellarlo tu.")
+
+    async def test_a_message_forgotten_while_claude_reads_it_writes_nothing_afterwards(self):
+        p = self.with_claude()
+        self.claude.on("interpret", lambda m: (time.sleep(1.0), interpretation(
+            comment=m["current"]["words"], comment_on=[i["id"] for i in m["current"]["items"]]))[1])
+        await self.start(p)
+        self.record(p, update(1, "https://example.com/sbagliato per sbaglio", date=int(time.time())))
+        await self.until(lambda: self.state(1) == "read")  # il link è salvato, Claude sta leggendo le parole
+        asked = await self.ask_to_forget(p, 2, 10)
+        await self.send(p, tap(3, "forget:yes:10:20", asked))
+        await asyncio.sleep(1.5)  # Claude risponde, a messaggio dimenticato
+        self.assertEqual((self.items(), self.state(1)), ([], "done"))
+
+    async def test_a_voice_message_forgotten_while_it_is_heard_leaves_nothing_behind(self):
+        self.telegram.file("v", b"OggS voce")
+        p = self.with_claude(listener=FakeListener("registrato per sbaglio", delay=1.0))
+        self.claude.on("interpret", lambda m: interpretation(note=m["current"]["spoken"]))
+        await self.start(p)
+        self.record(p, update(1, voice={"file_id": "v", "file_unique_id": "V", "duration": 3}, date=int(time.time())))
+        await self.until(lambda: self.state(1) == "read")  # aspetta la trascrizione
+        asked = await self.ask_to_forget(p, 2, 10)
+        await self.send(p, tap(3, "forget:yes:10:20", asked))
+        await asyncio.sleep(1.5)  # la trascrizione finisce, a messaggio dimenticato
+        self.assertEqual((self.items(), self.state(1)), ([], "done"))
+        self.assertEqual((self.claude.messages("interpret"), self.claude.messages("describe")), ([], []))
 
     async def test_an_old_or_foreign_tap_retries_nothing(self):
         self.telegram.rule(lambda m, prm: 400 if text_has("non conosco")(m, prm) else None)
@@ -1331,6 +1460,15 @@ class TelegramErrors(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TelegramError) as ctx:
             await self.telegram.send_message(42, "x")
         return ctx.exception
+
+    async def test_replies_are_reported_and_deletions_go_a_hundred_at_a_time(self):
+        seen = []
+        self.telegram.on_sent = lambda *args: seen.append(args)
+        first = await self.telegram.send_message(42, "x", reply_to=7)
+        await self.telegram.send_message(42, "y")  # non risponde a nessuno: non si annota
+        await self.telegram.delete_messages(42, list(range(1, 251)) + [1])
+        self.assertEqual(seen, [(42, first, 7)])
+        self.assertEqual([len(prm["message_ids"]) for _, prm in self.fake.ok_calls("deleteMessages")], [100, 100, 50])
 
     async def test_classification(self):
         self.assertTrue((await self.error(400)).permanent)

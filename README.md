@@ -69,6 +69,13 @@ in neither); with something to retry, it offers Retry all, and Show them,
 which replies to each with its own Retry button, ten at a time from the most recent: tap the
 quote and the chat jumps to the message.
 
+**Forgets a message sent by mistake.** Reply to it with `/dimentica` (`/forget`) and sazed asks
+for confirmation; after your Yes the message is gone from coppermind (the items only it brought,
+its words, what it said about places and days) and from the conversation it remembers, and it
+disappears from the chat with sazed's replies to it, the command and the question: as if it
+never arrived. Telegram lets bots delete messages for 48 hours only: an older message is
+forgotten all the same, and sazed tells you to delete it yourself.
+
 **Knows where and when photos were taken.** Send a photo as a file and its data (EXIF, from
 JPEG or an iPhone's HEIC) give the place and the moment it was taken; sent as a photo, Telegram
 removes them, so just say where it was, with the photo or later in reply to it ("taken in Syracuse

@@ -56,7 +56,7 @@ from .claude import ClaudeError, Interpretation, view
 from .coppermind import FILES, Coppermind, Draft, parse_link, unique
 from .meaning import MeaningError, card
 from .photos import shot_of
-from .messages import BALANCE_COMMANDS, STATUS_COMMANDS, language_for, messages_for
+from .messages import BALANCE_COMMANDS, FORGET_COMMANDS, STATUS_COMMANDS, language_for, messages_for
 from .reader import IMAGE_TYPES, MAX_IMAGE, Extract, ReadError
 from .telegram import FILE_MAX, TelegramError
 
@@ -70,6 +70,7 @@ MEANING_BATCH = 8   # schede calcolate insieme
 TEXT_LIMIT = 4000   # caratteri di un messaggio: Telegram ne accetta 4096, con un margine
 SHOW_MAX = 10       # quanti da riprovare Mostrameli indica per volta; poi «Più indietro» per gli altri
 MEANING_PAUSE = 300 # dopo un errore di llama-server, prima di riprovare
+FORGET_WINDOW = 48 * 3600 - 300  # Telegram lascia cancellare per 48 ore: con un margine
 # Le piattaforme di cui il video si scarica solo se l'anteprima non basta: meno richieste, e
 # Instagram limita chi ne fa troppe senza account.
 VIDEO_IF_NEEDED = ("instagram",)
@@ -83,11 +84,11 @@ SPOKEN = ("voice", "video_note")  # l'utente che parla, se non sono inoltrati
 
 
 def lane_for(update):
-    """"commands" per i comandi di stato e di bilancio in qualunque lingua e per i tocchi sui
-    pulsanti, "acquisition" per tutto il resto."""
+    """"commands" per i comandi di stato, di bilancio e per dimenticare, in qualunque lingua, e per i
+    tocchi sui pulsanti; "acquisition" per tutto il resto."""
     if "callback_query" in update:
         return "commands"
-    return "commands" if _command_of(update) in STATUS_COMMANDS | BALANCE_COMMANDS else "acquisition"
+    return "commands" if _command_of(update) in STATUS_COMMANDS | BALANCE_COMMANDS | FORGET_COMMANDS else "acquisition"
 
 
 def _cursor(text):
@@ -146,6 +147,7 @@ class Processor:
                  listen_wait=LISTEN_WAIT, documents=None, lookup=None, big_files=None, meanings=None,
                  places=None):
         self.journal, self.telegram = journal, telegram
+        telegram.on_sent = journal.note_sent  # le risposte a un messaggio, per toglierle con lui se si dimentica
         self.memory = memory or Coppermind(journal.db, clock)  # nello stesso database del registro
         self.claude = claude  # senza, le parole accompagnano i link o sono una nota, e nulla si descrive
         self.reader = reader  # senza, i link non si leggono
@@ -259,6 +261,8 @@ class Processor:
         if entry.state == "received":
             await self._react(entry.chat_id, entry.message_id, self.reactions.received)
             links = entry.links if entry.links is not None else await self._resolve(reading)
+            if self._superseded_entry(entry):  # dimenticato mentre si seguivano i link
+                return
             with self.journal.transaction():
                 self.memory.save(entry.chat_id, entry.message_id, self._sent_at(entry, reading),
                                  self._drafts(reading, links), notes=False)  # la nota si sa dopo l'interpretazione
@@ -380,7 +384,11 @@ class Processor:
     def _superseded_entry(self, entry):
         """Se dello stesso messaggio è arrivata una versione più recente, questa si chiude senza
         scrivere nulla in coppermind né rispondere: lo fa l'ultima. Senza questo controllo un
-        tentativo rimandato riscriverebbe la versione vecchia sopra la modifica. True se chiusa."""
+        tentativo rimandato riscriverebbe la versione vecchia sopra la modifica. True se chiusa.
+        Lo stesso per un messaggio che l'utente ha chiesto di dimenticare: è già chiuso."""
+        if self.journal.forgotten(entry):
+            log.info("elemento %s dimenticato su richiesta: chiuso senza scrivere", entry.update_id)
+            return True
         if not self.journal.newer(entry):
             return False
         self.journal.advance(entry.update_id, "done")
@@ -461,6 +469,8 @@ class Processor:
         return item is not None and item.extraction == "pending" and item.source in self.readable
 
     async def _answer(self, entry):
+        if self.journal.forgotten(entry):  # già chiuso: nessuna risposta
+            return
         state = entry.state
         if state == "saved":
             reading = intake.read(entry.update)
@@ -474,10 +484,14 @@ class Processor:
             if entry.reply_message_id is None:
                 t, hello = self._voice(entry)
                 text, send_back = await self._reply_text(entry, reading, meaning, t)
+                if self._superseded_entry(entry):  # dimenticato mentre Claude rispondeva
+                    return
                 reply_id = await self.telegram.send_message(entry.chat_id, _parts(f"{hello}, {text}")[0],
                                                             reply_to=entry.message_id)
                 self.journal.set_reply(entry.update_id, reply_id, text, send_back)
                 entry = self.journal.get(entry.update_id)
+            if self.journal.forgotten(entry):
+                return
             await self._rest_of_reply(entry)
             await self._send_back(entry)  # dopo un arresto si rimandano tutti: meglio un doppione
             self.journal.advance(entry.update_id, "answered")
@@ -494,7 +508,8 @@ class Processor:
         _, hello = self._voice(entry)
         parts = _parts(f"{hello}, {entry.reply_text}")
         for n in range(entry.reply_parts, len(parts)):
-            await self.telegram.send_message(entry.chat_id, parts[n])
+            part = await self.telegram.send_message(entry.chat_id, parts[n])
+            self.journal.note_sent(entry.chat_id, part, entry.message_id)  # anche lei è una risposta a quel messaggio
             self.journal.set_reply_parts(entry.update_id, n + 1)
         if len(parts) > 1:
             log.info("elemento %s: risposta lunga, in %d messaggi", entry.update_id, len(parts))
@@ -864,6 +879,11 @@ class Processor:
             self.journal.advance(entry.update_id, "done")
             log.info("elemento %s completato: pulsante", entry.update_id)
             return
+        if _command_of(entry.update) in FORGET_COMMANDS:
+            await self._ask_to_forget(entry)
+            self.journal.advance(entry.update_id, "done")
+            log.info("elemento %s completato: dimenticare un messaggio", entry.update_id)
+            return
         balance = _command_of(entry.update) in BALANCE_COMMANDS
         if entry.reply_message_id is None:
             t, hello = self._voice(entry)
@@ -895,6 +915,9 @@ class Processor:
         chat_id = (message.get("chat") or {}).get("id")
         t = messages_for(self.language, (query.get("from") or {}).get("language_code"))
         data = query.get("data") or ""
+        if data.startswith("forget:"):
+            await self._forget(query, chat_id, message, t, data)
+            return
         if data.startswith("show:retry"):
             cursor = data.removeprefix("show:retry")
             before = _cursor(cursor)
@@ -971,6 +994,80 @@ class Processor:
 
     def _language(self, update):
         return language_for(self.language, (_message(update).get("from") or {}).get("language_code"))
+
+    async def _ask_to_forget(self, entry):
+        """/dimentica in risposta a un messaggio: sazed chiede conferma, in risposta a quel messaggio,
+        con Sì e No. Senza un messaggio a cui risponde spiega come si fa; uno che non custodisce (di
+        sazed, un comando, uno già dimenticato) non ha nulla da dimenticare."""
+        if entry.reply_message_id is not None:
+            return  # già chiesto, prima di un arresto
+        t, hello = self._voice(entry)
+        target = (_message(entry.update).get("reply_to_message") or {}).get("message_id")
+        buttons = ()
+        if target is None:
+            text, reply_to = t["forget_how"], entry.message_id
+        elif not self.journal.kept(entry.chat_id, target):
+            text, reply_to = t["forget_nothing"], entry.message_id
+        else:
+            text, reply_to = t["forget_ask"], target
+            buttons = ((t["forget_yes"], f"forget:yes:{target}:{entry.message_id}"),
+                       (t["forget_no"], f"forget:no:{target}:{entry.message_id}"))
+        reply_id = await self.telegram.send_message(entry.chat_id, f"{hello}, {text}", reply_to=reply_to,
+                                                    buttons=buttons)
+        self.journal.set_reply(entry.update_id, reply_id)
+
+    async def _forget(self, query, chat_id, message, t, data):
+        """Sì: il messaggio esce da coppermind e dal registro, poi dalla chat con le risposte di
+        sazed, il comando e la domanda di conferma. Telegram lascia cancellare solo per 48 ore: un
+        messaggio più vecchio resta, e la domanda diventa un avviso che lo dice. No: via comando e
+        domanda, il messaggio resta. Ripetuto (un secondo tocco, o dopo un errore da riprovare) fa
+        di nuovo solo ciò che serve: dimenticare non cambia più nulla, cancellare salta ciò che non
+        c'è più."""
+        _, answer, target, command = (data.split(":") + [""] * 4)[:4]
+        asked = message.get("message_id")
+        known = self.journal.of_message(chat_id, int(target)) if chat_id is not None and target.isdigit() else None
+        if (known is None or known.lane != "acquisition" or not command.isdigit() or asked is None
+                or answer not in ("yes", "no")):
+            with contextlib.suppress(TelegramError):
+                await self.telegram.answer_button(query.get("id"), t["nothing_to_forget"])
+            if chat_id is not None and asked is not None:
+                with contextlib.suppress(TelegramError):
+                    await self.telegram.remove_button(chat_id, asked)
+            return
+        target, command = int(target), int(command)
+        if answer == "no":
+            with contextlib.suppress(TelegramError):
+                await self.telegram.answer_button(query.get("id"), t["kept"])
+            try:
+                await self.telegram.delete_messages(chat_id, [command, asked])
+            except TelegramError:
+                with contextlib.suppress(TelegramError):
+                    await self.telegram.remove_button(chat_id, asked)
+            log.info("messaggio da dimenticare: l'utente lo tiene")
+            return
+        self.journal.forget(chat_id, target)
+        gone, changed = self.memory.forget(chat_id, target)
+        self.wake["meaning"].set()
+        self.wake["places"].set()
+        log.info("messaggio dimenticato su richiesta: %d elementi tolti, %d cambiati", len(gone), len(changed))
+        with contextlib.suppress(TelegramError):
+            await self.telegram.answer_button(query.get("id"), t["forgotten"])
+        sent = _message(known.update).get("date")
+        too_old = sent is None or self.clock() - sent > FORGET_WINDOW
+        mine = self.journal.replies_to(chat_id, target)
+        doomed = [command] + ([] if too_old else [target, asked]) + [i for i in mine if i != asked]
+        hello = self._voice(known)[1]
+        note = t["forgotten_too_old"] if too_old else None
+        try:
+            await self.telegram.delete_messages(chat_id, doomed)
+        except TelegramError as err:
+            if not err.permanent:
+                raise  # si riprova il tocco: dimenticare non cambia più nulla, cancellare sì
+            log.warning("messaggio dimenticato ma non tolto dalla chat: %s", err)
+            note = note or t["forgotten_still_here"]
+        if note:
+            with contextlib.suppress(TelegramError):
+                await self.telegram.edit_text(chat_id, asked, f"{hello}, {note}")
 
     def _voice(self, entry):
         """I testi nella lingua di chi scrive, e il saluto con il suo nome preso da Telegram."""

@@ -182,6 +182,54 @@ class JournalTest(unittest.TestCase):
         self.assertEqual(self.journal.of_message(42, 3).update_id, 2)
         self.assertIsNone(self.journal.of_message(42, 999))
 
+    def test_a_forgotten_message_leaves_thread_and_balance_and_stays_closed(self):
+        self.journal.record(1, update(1), "acquisition")
+        self.journal.record(2, update(2, "per sbaglio"), "acquisition")
+        edited = {"update_id": 3, "edited_message": dict(update(2)["message"], text="ancora per sbaglio")}
+        self.journal.record(3, edited, "acquisition")
+        self.journal.advance(2, "saved")
+        self.journal.record(4, update(4, "/dimentica"), "commands")
+        self.assertFalse(self.journal.forget(42, 5))  # un comando non si dimentica così
+        self.assertFalse(self.journal.forget(7, 3))   # un'altra chat
+        self.assertTrue(self.journal.forget(42, 3))   # il messaggio 3: le versioni 2 e 3
+        self.assertEqual([e.state for e in map(self.journal.get, (1, 2, 3))], ["received", "done", "done"])
+        self.assertTrue(self.journal.forgotten(self.journal.get(2)))
+        self.assertFalse(self.journal.forgotten(self.journal.get(1)))
+        self.assertEqual([e.update_id for e in self.journal.recent(42, 2000.0, 0.0, 10)], [1])
+        self.assertEqual(sum(self.journal.balance(42).values()), 1)
+        self.assertEqual(self.journal.kept(42, 3), [])
+        self.assertEqual([e.update_id for e in self.journal.kept(42, 2)], [1])
+        # un tentativo ancora in corso non cambia più nulla, e non è un errore
+        self.journal.advance(2, "answered")
+        self.assertEqual(self.journal.retry_later(3, "x", DELAYS), "done")
+        self.journal.fail(3, "rotto")
+        self.journal.postpone(3, 60, "pausa")
+        self.assertEqual([e.state for e in map(self.journal.get, (2, 3))], ["done", "done"])
+        self.assertEqual(self.journal.set_aside(42), [])
+        self.assertTrue(self.journal.forget(42, 3))  # rifatto: nulla cambia
+
+    def test_a_message_set_aside_and_then_forgotten_is_not_retried(self):
+        self.journal.record(1, update(1), "acquisition")
+        self.journal.fail(1, "rotto")
+        self.journal.forget(42, 2)
+        self.assertEqual(self.journal.set_aside(42), [])
+        self.assertFalse(self.journal.reopen(1, 42))
+
+    def test_the_replies_of_sazed_are_noted_for_48_hours(self):
+        self.journal.record(1, update(1), "acquisition")
+        self.journal.set_reply(1, 500)                # la risposta registrata
+        self.journal.note_sent(42, 501, 2)            # e due altri messaggi in risposta al 2
+        self.journal.note_sent(42, 502, 2)
+        self.journal.note_sent(42, 503, 9)            # in risposta a un altro
+        self.journal.note_sent(42, 504, None)         # a nessuno: non si annota
+        self.assertEqual(self.journal.replies_to(42, 2), [500, 501, 502])
+        self.assertEqual(self.journal.replies_to(7, 2), [])
+        self.clock.now += 48 * 3600 + 1                # Telegram non li lascerebbe più cancellare
+        self.assertEqual(self.journal.replies_to(42, 2), [])
+        self.journal.note_sent(42, 505, 9)            # e le righe vecchie se ne vanno
+        count = self.journal.db.execute("SELECT COUNT(*) FROM replies").fetchone()[0]
+        self.assertEqual(count, 1)
+
     def test_pending_includes_what_waits_for_an_attempt(self):
         for n in (1, 2, 3):
             self.journal.record(n, update(n), "acquisition")

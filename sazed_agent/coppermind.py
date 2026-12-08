@@ -454,6 +454,35 @@ class Coppermind:
                 self._gather(item_id, now)
         return self.outcomes(chat_id, message_id, drafts)
 
+    def forget(self, chat_id, message_id):
+        """Un messaggio mandato per sbaglio, come se non fosse mai arrivato: via tutte le sue righe
+        (gli elementi che porta, le sue parole, ciò che dice di luogo e giorno). Un elemento che
+        nessun altro messaggio porta si cancella, con le parole e il significato; gli altri tornano
+        a ciò che dicono gli altri messaggi, o la foto. Rifatto non cambia nulla. Restituisce
+        (elementi cancellati, elementi cambiati)."""
+        now, gone, changed = self.clock(), [], []
+        with transaction(self.db):
+            said = self.db.execute("SELECT item_id, brings, place, day FROM mentions WHERE chat_id = ?"
+                                   " AND message_id = ? ORDER BY item_id", (chat_id, message_id)).fetchall()
+            self.db.execute("DELETE FROM mentions WHERE chat_id = ? AND message_id = ?", (chat_id, message_id))
+            # anche un elemento che ha qui il suo riferimento senza una riga (non dovrebbe accadere)
+            held = [r[0] for r in self.db.execute("SELECT id FROM items WHERE chat_id = ? AND message_id = ?",
+                                                  (chat_id, message_id))]
+            rows = {r["item_id"]: r for r in said}
+            for item_id in sorted(rows.keys() | set(held)):
+                row = rows.get(item_id)
+                if row is None or row["brings"] or item_id in held:
+                    self._settle(item_id, now)
+                else:
+                    self._gather(item_id, now)
+                if self.db.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone() is None:
+                    gone.append(item_id)
+                    continue
+                if row is not None and (row["place"] is not None or row["day"] is not None):
+                    self._locate(item_id, row["place"] is not None, row["day"] is not None, now)
+                changed.append(item_id)
+        return gone, changed
+
     def outcomes(self, chat_id, message_id, drafts):
         """L'esito di un salvataggio già fatto, senza scrivere nulla: serve anche dopo un arresto."""
         found = []

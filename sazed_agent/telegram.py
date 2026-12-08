@@ -36,6 +36,13 @@ class TelegramError(Exception):
 class Telegram:
     def __init__(self, api_base, token, timeout=30):
         self.api_base, self.token, self.timeout = api_base.rstrip("/"), token, timeout
+        # on_sent(chat_id, message_id, reply_to): chiamato per ogni messaggio mandato in risposta a
+        # un altro, per poterlo togliere dalla chat con lui (un messaggio dimenticato)
+        self.on_sent = None
+
+    def _sent(self, chat_id, message_id, reply_to):
+        if self.on_sent is not None and reply_to is not None:
+            self.on_sent(chat_id, message_id, reply_to)
 
     async def send_message(self, chat_id, text, reply_to=None, buttons=()):
         """Manda un messaggio, in risposta a reply_to se c'è, con dei pulsanti sotto, in fila:
@@ -46,11 +53,25 @@ class Telegram:
             params["reply_markup"] = {"inline_keyboard": [[{"text": text, "callback_data": data}
                                                            for text, data in buttons]]}
         result = await self.call("sendMessage", params)
+        self._sent(chat_id, result["message_id"], reply_to)
         return result["message_id"]
 
     async def answer_button(self, query_id, text):
         """Risponde al tocco di un pulsante: Telegram mostra text per un attimo e smette di attendere."""
         await self.call("answerCallbackQuery", {"callback_query_id": query_id, "text": text})
+
+    async def edit_text(self, chat_id, message_id, text):
+        """Cambia il testo di un messaggio del bot, e ne toglie i pulsanti."""
+        await self.call("editMessageText", {"chat_id": chat_id, "message_id": message_id, "text": text,
+                                            "reply_markup": {"inline_keyboard": []}})
+
+    async def delete_messages(self, chat_id, message_ids):
+        """Toglie dalla chat dei messaggi, cento alla volta (il limite di Telegram): quelli del bot e,
+        in una chat privata, quelli dell'utente, se hanno meno di 48 ore; quelli che non ci sono
+        più si saltano."""
+        ids = list(dict.fromkeys(message_ids))
+        for start in range(0, len(ids), 100):
+            await self.call("deleteMessages", {"chat_id": chat_id, "message_ids": ids[start:start + 100]})
 
     async def remove_button(self, chat_id, message_id):
         """Toglie i pulsanti da un messaggio del bot."""
@@ -62,12 +83,14 @@ class Telegram:
         Restituisce il message_id della copia."""
         result = await self.call("copyMessage", _replying(
             {"chat_id": chat_id, "from_chat_id": from_chat_id, "message_id": message_id}, reply_to))
+        self._sent(chat_id, result["message_id"], reply_to)
         return result["message_id"]
 
     async def send_file(self, chat_id, kind, file_id, reply_to=None):
         """Rimanda un file che Telegram ha già, dal suo file_id e con il metodo del suo tipo."""
         method, field = SEND_FILE[kind]
         result = await self.call(method, _replying({"chat_id": chat_id, field: file_id}, reply_to))
+        self._sent(chat_id, result["message_id"], reply_to)
         return result["message_id"]
 
     async def set_reaction(self, chat_id, message_id, emoji):

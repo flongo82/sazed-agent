@@ -171,6 +171,15 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
   come per l'avviso che chiede due parole. Il Riprova sotto quell'avviso invece vale. I suoi
   pulsanti (`show:retry`, `retry:all`) e «Più indietro» (`show:retry:<message_id>:<tipo>:<n>`,
   un segno nella chat, non una posizione) vanno anch'essi nella corsia dei comandi.
+- `/dimentica` (`/forget`), in risposta a un messaggio mandato per sbaglio, va nella corsia dei
+  comandi: sazed chiede conferma in risposta a quel messaggio (pulsanti `forget:yes|no:<messaggio>:
+  <comando>`). Con il Sì il messaggio esce da coppermind (`forget()`: gli elementi che porta solo
+  lui, le sue parole, luogo e giorno detti) e dal registro (`forgotten_at` su tutte le versioni:
+  fuori da filo, bilancio e Riprova; un tentativo in corso non scrive più e non cambia più stato),
+  poi dalla chat con le risposte di sazed (annotate in `replies` da `Telegram.on_sent`), il
+  comando e la domanda. Oltre le 48 ore Telegram non lascia cancellare: il messaggio resta in
+  chat e la domanda diventa un avviso che lo dice. Senza risposta a un messaggio sazed spiega
+  come si fa; un messaggio che non custodisce non ha nulla da dimenticare.
 - Il codice salva, il modello interpreta: ingresso, link e file si custodiscono prima di
   chiamare Claude; Claude restituisce come dati strutturati a che cosa servono le parole e la
   descrizione di ciò che si è letto; il codice controlla (elementi solo fra quelli mostrati) e

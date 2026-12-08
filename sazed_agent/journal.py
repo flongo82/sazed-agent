@@ -12,6 +12,11 @@ L'interpretazione del modello si annota appena arriva (set_interpretation): dopo
 riusa quella, senza chiederla una seconda volta. Lo stesso vale per gli indirizzi veri dei link
 brevi (set_links) e per il testo della risposta (set_reply), che serve a tenere il filo della
 conversazione (recent), con i file che la risposta rimanda dopo di sé (send_back).
+
+Un messaggio mandato per sbaglio si dimentica (forget): tutte le sue versioni restano, segnate
+con forgotten_at, ma escono dal filo e dal bilancio, e un tentativo ancora in corso non cambia
+più il loro stato. I messaggi di sazed in risposta a uno dell'utente si annotano (note_sent),
+per toglierli dalla chat insieme a lui.
 """
 
 import json
@@ -44,20 +49,35 @@ CREATE TABLE IF NOT EXISTS inbox (
   reply_text       TEXT,
   send_back        TEXT,
   unknown          TEXT,
-  reply_parts      INTEGER NOT NULL DEFAULT 1   -- una risposta lunga va in più messaggi: quanti ne sono partiti
+  reply_parts      INTEGER NOT NULL DEFAULT 1,  -- una risposta lunga va in più messaggi: quanti ne sono partiti
+  forgotten_at     REAL                         -- l'utente ha chiesto di dimenticarlo: come se non fosse arrivato
 );
 CREATE INDEX IF NOT EXISTS inbox_due ON inbox (lane, state, next_attempt_at);
 CREATE INDEX IF NOT EXISTS inbox_chat ON inbox (chat_id, received_at);
+
+-- I messaggi di sazed in risposta a uno dell'utente (reply_to), per toglierli dalla chat con lui.
+CREATE TABLE IF NOT EXISTS replies (
+  chat_id     INTEGER NOT NULL,
+  message_id  INTEGER NOT NULL,
+  reply_to    INTEGER NOT NULL,
+  sent_at     REAL    NOT NULL,
+  PRIMARY KEY (chat_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS replies_to ON replies (chat_id, reply_to);
 """
 
+# Telegram lascia cancellare un messaggio solo per 48 ore: dopo, le risposte annotate non servono più.
+DELETE_WINDOW = 48 * 3600
+
 # I messaggi di una chat (?), ciascuno nella sua ultima versione: una modifica crea un altro ingresso.
-LATEST = ("i.lane = 'acquisition' AND i.chat_id = ? AND i.message_id IS NOT NULL AND i.update_id = ("
+LATEST = ("i.lane = 'acquisition' AND i.chat_id = ? AND i.message_id IS NOT NULL AND i.forgotten_at IS NULL"
+          " AND i.update_id = ("
           "SELECT update_id FROM inbox WHERE chat_id = i.chat_id AND message_id = i.message_id"
           " ORDER BY received_at DESC, update_id DESC LIMIT 1)")
 
 # Colonne aggiunte dopo la prima versione: i registri di prima le ricevono all'avvio.
 ADDED = {"interpretation": "TEXT", "links": "TEXT", "reply_text": "TEXT", "send_back": "TEXT", "unknown": "TEXT",
-         "reply_parts": "INTEGER NOT NULL DEFAULT 1"}
+         "reply_parts": "INTEGER NOT NULL DEFAULT 1", "forgotten_at": "REAL"}
 
 
 class JournalError(Exception):
@@ -146,8 +166,8 @@ class Journal:
         """I messaggi della chat arrivati prima di before e non prima di since, i più vicini
         per primi, al massimo limit: il filo della conversazione."""
         rows = self.db.execute(
-            "SELECT * FROM inbox WHERE chat_id = ? AND lane = 'acquisition' AND received_at < ?"
-            " AND received_at >= ? ORDER BY received_at DESC, update_id DESC LIMIT ?",
+            "SELECT * FROM inbox WHERE chat_id = ? AND lane = 'acquisition' AND forgotten_at IS NULL"
+            " AND received_at < ? AND received_at >= ? ORDER BY received_at DESC, update_id DESC LIMIT ?",
             (chat_id, before, since, limit)).fetchall()
         return [_entry(r) for r in rows]
 
@@ -176,6 +196,55 @@ class Journal:
             " AND reply_message_id IS NOT NULL LIMIT 1",
             (entry.lane, entry.chat_id, entry.message_id, entry.update_id)).fetchone() is not None
 
+    def forget(self, chat_id, message_id):
+        """L'utente chiede di dimenticare un suo messaggio: tutte le versioni si chiudono (quelle
+        in errore restano tali) e da qui in poi nessun tentativo cambia il loro stato. Rifatto non
+        cambia nulla. False se il messaggio non è fra quelli custoditi (comandi esclusi)."""
+        now = self.clock()
+        with self.transaction():
+            cur = self.db.execute(
+                "UPDATE inbox SET forgotten_at = COALESCE(forgotten_at, ?),"
+                " state = CASE WHEN state IN ('done', 'failed') THEN state ELSE 'done' END, updated_at = ?"
+                " WHERE lane = 'acquisition' AND chat_id = ? AND message_id = ?", (now, now, chat_id, message_id))
+        return cur.rowcount > 0
+
+    def forgotten(self, entry):
+        """True se l'utente ha chiesto di dimenticare il messaggio di questo ingresso."""
+        if entry.chat_id is None or entry.message_id is None:
+            return False
+        return self.db.execute(
+            "SELECT 1 FROM inbox WHERE lane = 'acquisition' AND chat_id = ? AND message_id = ?"
+            " AND forgotten_at IS NOT NULL LIMIT 1", (entry.chat_id, entry.message_id)).fetchone() is not None
+
+    def kept(self, chat_id, message_id):
+        """Gli ingressi di un messaggio custodito e non dimenticato, dal primo: [] se non c'è."""
+        rows = self.db.execute(
+            "SELECT * FROM inbox WHERE lane = 'acquisition' AND chat_id = ? AND message_id = ?"
+            " AND forgotten_at IS NULL ORDER BY received_at, update_id", (chat_id, message_id)).fetchall()
+        return [_entry(r) for r in rows]
+
+    def note_sent(self, chat_id, message_id, reply_to):
+        """sazed ha mandato message_id in risposta al messaggio reply_to dell'utente."""
+        if reply_to is None:
+            return
+        now = self.clock()
+        with self.transaction():
+            self.db.execute("INSERT OR IGNORE INTO replies (chat_id, message_id, reply_to, sent_at) VALUES (?, ?, ?, ?)",
+                            (chat_id, message_id, reply_to, now))
+            self.db.execute("DELETE FROM replies WHERE sent_at < ?", (now - DELETE_WINDOW,))
+
+    def replies_to(self, chat_id, message_id):
+        """I messaggi di sazed in risposta a quel messaggio, ancora cancellabili (le ultime 48 ore):
+        quelli annotati e le prime parti delle risposte registrate."""
+        since = self.clock() - DELETE_WINDOW
+        ids = {r[0] for r in self.db.execute(
+            "SELECT message_id FROM replies WHERE chat_id = ? AND reply_to = ? AND sent_at >= ?",
+            (chat_id, message_id, since))}
+        ids |= {r[0] for r in self.db.execute(
+            "SELECT reply_message_id FROM inbox WHERE chat_id = ? AND message_id = ? AND reply_message_id IS NOT NULL"
+            " AND updated_at >= ?", (chat_id, message_id, since))}
+        return sorted(ids)
+
     def of_reply(self, chat_id, message_id):
         """L'ingresso a cui sazed ha risposto con quel messaggio, o None: l'utente che risponde a
         sazed parla di ciò a cui sazed rispondeva."""
@@ -189,6 +258,8 @@ class Journal:
         if state not in STATES or state == "failed":
             raise JournalError(f"stato non ammesso per advance: {state}")
         with self.transaction():
+            if self._forgotten(update_id):
+                return  # dimenticato mentre lo si elaborava: resta chiuso
             current = self._state(update_id)
             if STATES.index(state) <= STATES.index(current) or current in FINAL:
                 raise JournalError(f"{update_id}: da {current} non si va a {state}")
@@ -256,6 +327,8 @@ class Journal:
         attese sono finite.
         """
         with self.transaction():
+            if self._forgotten(update_id):
+                return "done"
             current = self._state(update_id)
             if current in FINAL:
                 raise JournalError(f"{update_id}: è già {current}")
@@ -277,6 +350,8 @@ class Journal:
         """Rimanda un elemento senza contare un tentativo: il problema non è suo (per esempio
         un token rifiutato), e non deve fargli consumare le attese."""
         with self.transaction():
+            if self._forgotten(update_id):
+                return
             if self._state(update_id) in FINAL:
                 raise JournalError(f"{update_id}: è già finale")
             now = self.clock()
@@ -288,6 +363,8 @@ class Journal:
     def fail(self, update_id, error):
         """Errore definitivo (per esempio Telegram rifiuta in modo permanente): niente tentativi."""
         with self.transaction():
+            if self._forgotten(update_id):
+                return
             current = self._state(update_id)
             if current in FINAL:
                 raise JournalError(f"{update_id}: è già {current}")
@@ -318,8 +395,9 @@ class Journal:
         elaborare da capo, con i tentativi azzerati: ogni passo è idempotente (l'interpretazione
         annotata si riusa, una risposta già mandata non si rimanda). False se non è in errore."""
         with self.transaction():
-            row = self.db.execute("SELECT state, chat_id FROM inbox WHERE update_id = ?", (update_id,)).fetchone()
-            if row is None or row["state"] != "failed" or row["chat_id"] != chat_id:
+            row = self.db.execute("SELECT state, chat_id, forgotten_at FROM inbox WHERE update_id = ?",
+                                  (update_id,)).fetchone()
+            if row is None or row["state"] != "failed" or row["chat_id"] != chat_id or row["forgotten_at"]:
                 return False
             now = self.clock()
             self.db.execute("UPDATE inbox SET state = 'received', attempts = 0, next_attempt_at = ?, last_error = NULL,"
@@ -335,6 +413,10 @@ class Journal:
                 "SELECT state, COUNT(*) AS n FROM inbox WHERE lane = ? GROUP BY state", (lane,)).fetchall()
         found = {r["state"]: r["n"] for r in rows}
         return {state: found.get(state, 0) for state in STATES}
+
+    def _forgotten(self, update_id):
+        row = self.db.execute("SELECT forgotten_at FROM inbox WHERE update_id = ?", (update_id,)).fetchone()
+        return row is not None and row[0] is not None
 
     def _state(self, update_id):
         row = self.db.execute("SELECT state FROM inbox WHERE update_id = ?", (update_id,)).fetchone()

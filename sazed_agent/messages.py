@@ -45,6 +45,21 @@ MESSAGES = {
         "retrying_many": lambda n: "Riprovo." if n == 1 else f"Ne riprovo {n}.",
         "balance_command": "bilancio",
         "balance_description": "Quanti messaggi ho elaborato, quanti sono da riprovare",
+        "forget_command": "dimentica",
+        "forget_description": "In risposta a un messaggio mandato per sbaglio: come se non fosse mai arrivato",
+        "forget_how": "per farmi dimenticare un messaggio, rispondigli con /dimentica: ti chiederò conferma.",
+        "forget_nothing": "quel messaggio non è fra quelli che custodisco: non c'è nulla da dimenticare.",
+        "forget_ask": ("dimentico questo messaggio? Lo tolgo dalla memoria e dalla chat, insieme alle mie "
+                       "risposte, come se non fosse mai arrivato."),
+        "forget_yes": "Sì, dimenticalo",
+        "forget_no": "No, tienilo",
+        "forgotten": "Dimenticato.",
+        "kept": "Va bene, lo tengo.",
+        "nothing_to_forget": "Non c'è più nulla da dimenticare.",
+        "forgotten_too_old": ("l'ho dimenticato. Il messaggio ha più di 48 ore e Telegram non mi lascia toglierlo "
+                              "dalla chat: puoi cancellarlo tu."),
+        "forgotten_still_here": ("l'ho dimenticato, ma Telegram non mi ha lasciato toglierlo dalla chat: puoi "
+                                 "cancellarlo tu."),
         "unknown": "di questo non sono riuscito a capire di che cosa parla: scrivimi due parole e le terrò insieme.",
         "unreadable": ("questo non sono riuscito a leggerlo, quindi non so di che cosa parla: scrivimi due "
                        "parole e le terrò insieme."),
@@ -87,6 +102,21 @@ MESSAGES = {
         "retrying_many": lambda n: "Trying again." if n == 1 else f"Trying {n} again.",
         "balance_command": "balance",
         "balance_description": "How many messages I processed, how many to retry",
+        "forget_command": "forget",
+        "forget_description": "In reply to a message sent by mistake: as if it never arrived",
+        "forget_how": "to make me forget a message, reply to it with /forget: I'll ask you to confirm.",
+        "forget_nothing": "that message isn't among those I keep: there is nothing to forget.",
+        "forget_ask": ("shall I forget this message? I'll remove it from my memory and from the chat, along with "
+                       "my replies, as if it never arrived."),
+        "forget_yes": "Yes, forget it",
+        "forget_no": "No, keep it",
+        "forgotten": "Forgotten.",
+        "kept": "All right, I'll keep it.",
+        "nothing_to_forget": "There is nothing left to forget.",
+        "forgotten_too_old": ("I've forgotten it. The message is more than 48 hours old and Telegram won't let me "
+                              "remove it from the chat: you can delete it yourself."),
+        "forgotten_still_here": ("I've forgotten it, but Telegram didn't let me remove it from the chat: you can "
+                                 "delete it yourself."),
         "unknown": "I couldn't tell what this is about: write me a few words and I'll keep them with it.",
         "unreadable": ("I couldn't read this, so I don't know what it is about: write me a few words and I'll keep "
                        "them with it."),
@@ -110,6 +140,8 @@ MESSAGES = {
 STATUS_COMMANDS = frozenset(f"/{t['status_command']}" for t in MESSAGES.values())
 # E quello del bilancio (/bilancio, /balance).
 BALANCE_COMMANDS = frozenset(f"/{t['balance_command']}" for t in MESSAGES.values())
+# E quello per dimenticare un messaggio mandato per sbaglio (/dimentica, /forget), in risposta a lui.
+FORGET_COMMANDS = frozenset(f"/{t['forget_command']}" for t in MESSAGES.values())
 
 
 def language_for(setting, language_code=None):

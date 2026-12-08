@@ -176,6 +176,34 @@ class Saving(Base):
         self.assertIsNone(self.memory.get(item.id))
         self.assertEqual(self.journal.db.execute("SELECT COUNT(*) FROM mentions").fetchone()[0], 0)
 
+    def test_a_message_forgotten_takes_away_what_it_brought_and_what_it_said(self):
+        [link, note] = [o.item for o in self.save(10, Draft("link", url="https://example.com/sbagliato", note="per sbaglio"),
+                                                 Draft("note", note="comprare il riso"))]
+        [kept] = [o.item for o in self.save(5, Draft("link", url="https://example.com/giusto", note="da tenere"))]
+        self.memory.comment(42, 10, day(2026, 11, 1), "un commento sbagliato", [kept.id])
+        self.memory.set_meaning(link.id, "m", vector("sbagliato"), link.updated_at)
+        self.assertEqual(self.memory.get(kept.id).note, "da tenere\nun commento sbagliato")
+        self.now += 1
+        gone, changed = self.memory.forget(42, 10)
+        self.assertEqual((sorted(gone), changed), (sorted([link.id, note.id]), [kept.id]))
+        self.assertIsNone(self.memory.get(link.id))
+        self.assertIsNone(self.memory.get(note.id))
+        self.assertEqual(self.memory.get(kept.id).note, "da tenere")
+        self.assertEqual(self.memory.search("sbagliato").total, 0)
+        self.assertEqual(self.memory.search("riso").total, 0)
+        count = lambda table: self.journal.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        self.assertEqual((count("meanings"), count("mentions")), (0, 1))
+        self.assertEqual(self.memory.forget(42, 10), ([], []))  # rifatto, nulla cambia
+
+    def test_a_forgotten_message_leaves_a_link_that_another_message_brings(self):
+        [first] = [o.item for o in self.save(10, Draft("link", url="https://example.com/stesso", note="primo"),
+                                             sent_at=100)]
+        self.save(20, Draft("link", url="https://example.com/stesso", note="secondo"), sent_at=200)
+        gone, changed = self.memory.forget(42, 10)
+        item = self.memory.get(first.id)
+        self.assertEqual((gone, changed), ([], [first.id]))
+        self.assertEqual((item.message_id, item.sent_at, item.note), (20, 200, "secondo"))
+
     def test_numbers_are_never_reused_and_a_late_reading_does_not_land_elsewhere(self):
         [a] = [o.item for o in self.save(10, Draft("link", url="https://example.com/a"))]
         self.save(10)  # una modifica toglie il link A, mentre lo si legge
@@ -655,6 +683,18 @@ class Places(Base):
         self.assertEqual(self.memory.next_place().query, "Siracusa")
         self.assertEqual(self.memory.get(photo.id).taken_at, day(2026, 8, 12))
         self.assertEqual(self.say(photo.id, "Siracusa", day(2026, 8, 12)), [])  # le stesse parole: nulla cambia
+
+    def test_a_forgotten_message_gives_place_and_day_back_to_the_photo(self):
+        photo = self.photo()
+        self.memory.photo_place(photo.id, 37.0755, 15.2866, day(2026, 8, 12))
+        self.memory.place_found(self.memory.next_place(), "Ortigia, Siracusa, Sicilia, Italia")
+        self.say(photo.id, "Roma", day(2026, 8, 13))
+        self.memory.comment(42, 20, day(2026, 11, 2) + 20, "scattata a Roma", [photo.id])
+        self.assertEqual(self.memory.forget(42, 20), ([], [photo.id]))
+        item = self.memory.get(photo.id)
+        self.assertEqual((item.latitude, item.place_source, item.taken_at, item.note),
+                         (37.0755, "photo", day(2026, 8, 12), None))
+        self.assertEqual(self.memory.next_place().source, "photo")
 
     def test_a_comment_rewritten_keeps_place_until_its_words_are_read_again(self):
         photo = self.photo()
