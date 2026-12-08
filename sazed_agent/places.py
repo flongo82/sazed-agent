@@ -54,6 +54,7 @@ class Places:
         known, result = self.memory.geocode(key)
         if known:
             return Place(**result) if result else None
+        forgets = self.memory.forgets  # se mentre si chiede si dimentica un messaggio, la risposta si ricontrolla
         async with self._lock:  # una richiesta alla volta, e almeno PAUSE fra due
             if self._last is not None and (wait := self._last + PAUSE - self.clock()) > 0:
                 await self.sleep(wait)
@@ -63,7 +64,7 @@ class Places:
                 self._last = self.clock()
         hit = (data[0] if data else None) if kind is list else (None if "error" in data else data)
         place = _place(hit) if isinstance(hit, dict) else None
-        self.memory.keep_geocode(key, asdict(place) if place else None)
+        self.memory.keep_geocode(key, asdict(place) if place else None, forgets)
         return place
 
 

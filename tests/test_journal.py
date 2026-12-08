@@ -273,6 +273,45 @@ class JournalTest(unittest.TestCase):
         self.journal.forget(42, 2)  # cambia updated_at, non l'età della risposta
         self.assertEqual(self.journal.replies_to(42, 2), [])
 
+    def test_copies_of_a_forgotten_message_leave_the_messages_that_quote_it(self):
+        target = update(1, "parole qwxyzzy per sbaglio")["message"]  # il messaggio 2 della chat 42
+        command = update(3, "/dimentica")
+        command["message"].update(reply_to_message=dict(target), quote={"text": "qwxyzzy", "position": 7})
+        tap = {"update_id": 5, "callback_query": {"id": "q", "from": target["from"], "data": "forget:yes:2:4", "message": {
+            "message_id": 6, "chat": target["chat"], "text": "dimentico?", "reply_to_message": dict(target)}}}
+        elsewhere = update(7, "in un'altra chat", chat=9)  # un messaggio 2 anche lì, che resta
+        elsewhere["message"]["reply_to_message"] = dict(target, chat={"id": 9, "type": "private"})
+        for upd, lane in ((update(1, target["text"]), "acquisition"), (command, "commands"), (tap, "commands"),
+                          (elsewhere, "acquisition")):
+            self.journal.record(upd["update_id"], upd, lane)
+        self.journal.forget(42, 2)
+        raw = lambda update_id: self.journal.db.execute("SELECT payload FROM inbox WHERE update_id = ?",
+                                                        (update_id,)).fetchone()[0]
+        for update_id in (1, 3, 5):
+            self.assertNotIn("qwxyzzy", raw(update_id))
+        self.assertEqual(self.journal.get(3).update["message"]["reply_to_message"],
+                         {"message_id": 2, "chat": {"id": 42, "type": "private"}, "from": {"id": 42, "first_name": "Ada"}})
+        self.assertNotIn("quote", self.journal.get(3).update["message"])
+        self.assertEqual(self.journal.get(5).update["callback_query"]["message"]["reply_to_message"]["message_id"], 2)
+        self.assertIn("qwxyzzy", raw(7))
+        # una consegna che arriva dopo (un secondo tocco) non la riporta nel registro
+        again = dict(tap, update_id=8)
+        self.assertTrue(self.journal.record(8, again, "commands"))
+        self.assertNotIn("qwxyzzy", raw(8))
+        self.assertIn("qwxyzzy", repr(again))  # ciò che il chiamante ha in mano non cambia
+
+    def test_copies_left_by_an_older_version_go_away_when_the_journal_opens(self):
+        target = update(1, "parole qwxyzzy per sbaglio")
+        command = update(3, "/dimentica")
+        command["message"]["reply_to_message"] = dict(target["message"])
+        self.journal.record(1, target, "acquisition")
+        self.journal.record(3, command, "commands")
+        self.journal.db.execute("UPDATE inbox SET forgotten_at = 1000, state = 'done' WHERE update_id = 1")
+        self.journal.close()
+        self.journal = Journal(self.path, clock=self.clock)
+        self.addCleanup(self.journal.close)
+        self.assertNotIn("text", self.journal.get(3).update["message"]["reply_to_message"])
+
     def test_the_replies_of_sazed_are_noted_for_48_hours(self):
         self.journal.record(1, update(1), "acquisition")
         self.journal.set_reply(1, 500)                # la risposta registrata

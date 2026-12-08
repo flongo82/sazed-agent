@@ -178,14 +178,22 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
   fuori da filo, bilancio e Riprova, anche come messaggio a cui l'utente risponde; un tentativo in
   corso non scrive più e non cambia più stato), poi dalla chat con le risposte di sazed (annotate
   in `replies` da `Telegram.on_sent`), il comando e la domanda. Del contenuto non resta nulla su
-  disco: le righe del registro tengono solo `BARE` (numeri, data, chat, mittente) e svuotano
+  disco, tranne ciò che è detto in fondo: le righe del registro tengono solo `BARE` (numeri, data, chat, mittente) e svuotano
   `EMPTIED` (anche all'apertura, per quelle di prima), una modifica che arriva dopo nasce
-  dimenticata, `scrub()` compatta l'indice FTS e svuota il WAL (anche all'avvio), `secure_delete`
-  azzera le pagine liberate e `_unask` toglie da `geocodes` i luoghi di cui nessuno parla più (le
-  chiavi le fa coppermind: `search_key`, `reverse_key`). Le copie di backup di prima restano
-  finché la rotazione non le sostituisce. Oltre le 48 ore Telegram non lascia cancellare: il
-  messaggio resta in chat e la domanda diventa un avviso che lo dice. Senza risposta a un
-  messaggio sazed spiega come si fa; un messaggio che non custodisce non ha nulla da dimenticare.
+  dimenticata; le copie che Telegram mette nei messaggi che lo citano (`reply_to_message` con
+  `quote`, anche nel messaggio di un pulsante: il comando, i tocchi, le risposte dell'utente)
+  restano `BARE`, nel registro e in ciò che arriva dopo (`_strip`). `scrub()` compatta l'indice
+  FTS e svuota il WAL (anche all'avvio), `secure_delete` azzera le pagine liberate e `_unask` toglie
+  da `geocodes` i luoghi di cui nessuno parla più (le chiavi le fa coppermind: `search_key`,
+  `reverse_key`); una risposta di Nominatim chiesta prima di un oblio (`forgets`) si conserva solo
+  se qualcuno parla ancora di quel luogo. Il lavoro in corso si ferma: prima di ogni parte di una
+  risposta lunga e di ogni file si ricontrolla, e un messaggio partito in risposta a uno già
+  dimenticato (`on_sent` restituisce True) Telegram lo toglie appena arriva. Restano le copie di
+  backup di prima (finché la rotazione non le sostituisce), le risposte di sazed ad altri
+  messaggi che ne parlano e il luogo cercato per rispondere a una domanda dimenticata. Oltre le
+  48 ore Telegram non lascia cancellare: il messaggio resta in chat e la domanda diventa un
+  avviso che lo dice. Senza risposta a un messaggio sazed spiega come si fa; un messaggio che
+  non custodisce non ha nulla da dimenticare.
 - Il codice salva, il modello interpreta: ingresso, link e file si custodiscono prima di
   chiamare Claude; Claude restituisce come dati strutturati a che cosa servono le parole e la
   descrizione di ciò che si è letto; il codice controlla (elementi solo fra quelli mostrati) e

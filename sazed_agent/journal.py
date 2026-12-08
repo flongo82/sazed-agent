@@ -18,8 +18,11 @@ con forgotten_at, ma escono dal filo e dal bilancio, e un tentativo ancora in co
 più il loro stato. Restano solo per riconoscere un doppione o una modifica, che nasce già
 dimenticata: del messaggio si tengono numeri, data, chat e mittente (BARE), e si cancellano
 parole, file, interpretazione, link, risposta ed errori (EMPTIED), anche quelli che un tentativo
-in corso proverebbe a scrivere dopo. I messaggi di sazed in risposta a uno dell'utente si
-annotano (note_sent), per toglierli dalla chat insieme a lui.
+in corso proverebbe a scrivere dopo. Telegram ne mette una copia in ogni messaggio che lo cita
+(reply_to_message, con il brano citato in quote; anche nel messaggio di un pulsante, come la
+domanda di /dimentica): anche quelle copie restano BARE, nel registro e in ciò che arriva dopo
+(_strip). I messaggi di sazed in risposta a uno dell'utente si annotano (note_sent), per
+toglierli dalla chat insieme a lui.
 """
 
 import json
@@ -123,8 +126,10 @@ class Journal:
             if column not in existing:
                 self.db.execute(f"ALTER TABLE inbox ADD COLUMN {column} {kind}")  # registri di prima
         self.db.executescript(SCHEMA)
-        with self.transaction():  # i messaggi dimenticati prima che il registro li svuotasse
+        with self.transaction():  # i messaggi dimenticati prima che il registro li svuotasse, e le loro copie
             self._empty("forgotten_at IS NOT NULL", ())
+            self._strip_copies({(r[0], r[1]) for r in self.db.execute(
+                "SELECT chat_id, message_id FROM inbox WHERE lane = 'acquisition' AND forgotten_at IS NOT NULL")})
 
     def close(self):
         self.db.close()
@@ -140,6 +145,10 @@ class Journal:
         msg = update.get("message") or update.get("edited_message") or {}
         now = self.clock()
         with self.transaction():
+            forgotten = {ref for ref in _quoted(update) if self._is_forgotten(*ref)}
+            if forgotten:  # cita un messaggio dimenticato: la copia non entra nel registro
+                update = json.loads(json.dumps(update))
+                _strip(update, forgotten)
             cur = self.db.execute(
                 "INSERT OR IGNORE INTO inbox (update_id, queue_id, received_at, chat_id, message_id,"
                 " lane, state, next_attempt_at, updated_at, payload)"
@@ -227,7 +236,22 @@ class Journal:
                 " state = CASE WHEN state IN ('done', 'failed') THEN state ELSE 'done' END,"
                 f" updated_at = ? WHERE {where}", (now, now, *params))
             self._empty(where, params)
+            if cur.rowcount:
+                self._strip_copies({(chat_id, message_id)})
         return cur.rowcount > 0
+
+    def _strip_copies(self, refs):
+        """Nei messaggi registrati, le copie dei messaggi refs ((chat, message_id)) che li citano
+        restano BARE. Va chiamato in una transazione."""
+        if not refs:
+            return
+        rows = self.db.execute("SELECT update_id, payload FROM inbox WHERE payload LIKE '%\"reply_to_message\"%'"
+                               " OR payload LIKE '%\"pinned_message\"%'").fetchall()
+        for row in rows:
+            update = json.loads(row["payload"])
+            if _strip(update, refs):
+                self.db.execute("UPDATE inbox SET payload = ? WHERE update_id = ?",
+                                (json.dumps(update, ensure_ascii=False), row["update_id"]))
 
     def _empty(self, where, params):
         """Le righe dimenticate fra quelle scelte (where) perdono il contenuto: del messaggio resta
@@ -243,11 +267,18 @@ class Journal:
 
     def forgotten(self, entry):
         """True se l'utente ha chiesto di dimenticare il messaggio di questo ingresso."""
-        if entry.chat_id is None or entry.message_id is None:
+        return self._is_forgotten(entry.chat_id, entry.message_id)
+
+    def forgotten_message(self, chat_id, message_id):
+        """True se l'utente ha chiesto di dimenticare quel suo messaggio."""
+        return self._is_forgotten(chat_id, message_id)
+
+    def _is_forgotten(self, chat_id, message_id):
+        if chat_id is None or message_id is None:
             return False
         return self.db.execute(
             "SELECT 1 FROM inbox WHERE lane = 'acquisition' AND chat_id = ? AND message_id = ?"
-            " AND forgotten_at IS NOT NULL LIMIT 1", (entry.chat_id, entry.message_id)).fetchone() is not None
+            " AND forgotten_at IS NOT NULL LIMIT 1", (chat_id, message_id)).fetchone() is not None
 
     def kept(self, chat_id, message_id):
         """Gli ingressi di un messaggio custodito e non dimenticato, dal primo: [] se non c'è."""
@@ -465,6 +496,45 @@ def _states(states):
     if states is None:
         return "", ()
     return f" AND state IN ({', '.join('?' * len(states))})", tuple(states)
+
+
+def _quoted(node):
+    """I messaggi (chat, message_id) citati dentro un update: quelli a cui un messaggio risponde
+    e quelli fissati, anche nel messaggio di un pulsante."""
+    found = set()
+    if isinstance(node, list):
+        for value in node:
+            found |= _quoted(value)
+    elif isinstance(node, dict):
+        for key in ("reply_to_message", "pinned_message"):
+            inner = node.get(key)
+            if isinstance(inner, dict):
+                found.add(((inner.get("chat") or {}).get("id"), inner.get("message_id")))
+        for value in node.values():
+            found |= _quoted(value)
+    return found
+
+
+def _strip(node, refs):
+    """Le copie dei messaggi refs ((chat, message_id)) citate dentro un update restano BARE, e il
+    brano citato (quote) di chi risponde loro se ne va. True se ha tolto qualcosa."""
+    changed = False
+    if isinstance(node, list):
+        for value in node:
+            changed = _strip(value, refs) or changed
+    elif isinstance(node, dict):
+        for key in ("reply_to_message", "pinned_message"):
+            inner = node.get(key)
+            if isinstance(inner, dict) and ((inner.get("chat") or {}).get("id"), inner.get("message_id")) in refs:
+                bare = {k: v for k, v in inner.items() if k in BARE}
+                if bare != inner:
+                    node[key], changed = bare, True
+                if key == "reply_to_message" and "quote" in node:
+                    del node["quote"]
+                    changed = True
+        for value in node.values():
+            changed = _strip(value, refs) or changed
+    return changed
 
 
 def _bare(payload):

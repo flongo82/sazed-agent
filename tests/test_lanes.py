@@ -1316,6 +1316,42 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
         last = self.claude.messages("interpret")[-1]
         self.assertEqual((last["current"]["words"], [m["message"] for m in last["conversation"]]), ("e questa?", []))
 
+    async def test_a_long_answer_stops_and_goes_away_when_its_question_is_forgotten(self):
+        arrived = []  # le parti dopo la prima arrivano a Telegram e ci restano un secondo
+        self.telegram.slow(lambda m, prm: m == "sendMessage" and "Ciao Ada" not in prm["text"]
+                           and "parola" in prm["text"] and not arrived.append(1), 1.0)
+        p = self.with_claude()
+        self.claude.on("interpret", lambda m: interpretation(question=m["current"]["words"]))
+        self.claude.on("answer", lambda messages: " ".join(["parola"] * 2500))  # cinque messaggi
+        await self.start(p)
+        self.record(p, update(1, "raccontami tutto", date=int(time.time())))
+        await self.until(lambda: arrived)  # la prima parte è partita, la seconda sta partendo
+        first = self.journal.get(1).reply_message_id
+        asked = await self.ask_to_forget(p, 2, 10)
+        await self.send(p, tap(3, "forget:yes:10:20", asked))
+        await self.until(lambda: len(self.deleted()) == 2)
+        await asyncio.sleep(1.5)  # la terza parte avrebbe avuto il tempo di partire
+        [chat, late] = self.deleted()
+        self.assertEqual((chat, len(late), len(arrived)), (sorted([10, 20, asked, first]), 1, 1))
+        self.assertNotIn(late[0], chat)  # la seconda parte, partita dopo il sì: tolta appena arrivata
+
+    async def test_files_stop_and_go_away_when_their_question_is_forgotten(self):
+        arrived = []
+        self.telegram.slow(lambda m, prm: m == "copyMessage" and not arrived.append(1), 1.0)
+        p = self.with_claude()
+        self.claude.on("interpret", lambda m: interpretation(question=m["current"]["words"]))
+        self.claude.on("answer", lambda messages: tool("send_back", {"ids": [1, 2]}) if len(messages) == 1 else "eccoli.")
+        await self.start(p)
+        await self.send(p, update(1, document={"file_id": "c", "file_unique_id": "C", "file_name": "contratto.pdf"}),
+                        update(2, document={"file_id": "d", "file_unique_id": "D", "file_name": "affitto.pdf"}))
+        self.record(p, update(3, "mandami i contratti", date=int(time.time())))
+        await self.until(lambda: arrived)  # il primo file sta partendo
+        asked = await self.ask_to_forget(p, 4, 30)
+        await self.send(p, tap(5, "forget:yes:30:40", asked))
+        await self.until(lambda: len(self.deleted()) == 2)
+        await asyncio.sleep(1.5)  # il secondo file avrebbe avuto il tempo di partire
+        self.assertEqual((len(self.deleted()[1]), len(arrived)), (1, 1))
+
     async def test_an_old_or_foreign_tap_retries_nothing(self):
         self.telegram.rule(lambda m, prm: 400 if text_has("non conosco")(m, prm) else None)
         p = await self.start()

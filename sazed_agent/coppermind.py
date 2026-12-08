@@ -364,6 +364,12 @@ def _spot(latitude, longitude):
     return f"{latitude:.4f},{longitude:.4f}"
 
 
+def _geocode_key(query):
+    """Da una chiave di geocodes, il tipo ("search" o "reverse") e il luogo o il punto, senza la lingua."""
+    kind, _, rest = query.partition(":")
+    return kind, rest.partition(":")[2]
+
+
 class transaction:
     """BEGIN IMMEDIATE ... COMMIT, con ROLLBACK in caso di errore.
 
@@ -388,6 +394,7 @@ class transaction:
 class Coppermind:
     def __init__(self, db, clock=time.time):
         self.db, self.clock = db, clock
+        self.forgets = 0  # i messaggi dimenticati da quando è partito: una risposta chiesta prima va ricontrollata
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version > VERSION:
             raise CoppermindError(f"database alla versione {version}, questo modulo arriva alla {VERSION}")
@@ -511,24 +518,31 @@ class Coppermind:
                     self._locate(item_id, row["place"] is not None, row["day"] is not None, now)
                 changed.append(item_id)
             self._unask({r["place"] for r in said if r["place"]}, {spots[i] for i in gone if i in spots})
+            self.forgets += 1
         return gone, changed
 
     def _unask(self, places, spots):
         """Via da geocodes le risposte di Nominatim su luoghi detti (places) e punti delle foto
         (spots) di cui nessun messaggio o elemento parla più, in ogni lingua."""
-        places = {_said(p) for p in places} - {_said(r[0]) for r in self.db.execute(
-            "SELECT place FROM mentions WHERE place IS NOT NULL UNION SELECT query FROM places_todo"
-            " WHERE query IS NOT NULL")}
-        spots = {_spot(*s) for s in spots} - {_spot(*r) for r in self.db.execute(
-            "SELECT shot_latitude, shot_longitude FROM items WHERE shot_latitude IS NOT NULL"
-            " AND shot_longitude IS NOT NULL")}
+        said, shot = self._asked_for()
+        places, spots = {_said(p) for p in places} - said, {_spot(*s) for s in spots} - shot
         if not places and not spots:
             return
         for (query,) in self.db.execute("SELECT query FROM geocodes").fetchall():
-            kind, _, rest = query.partition(":")
-            key = rest.partition(":")[2]
+            kind, key = _geocode_key(query)
             if (kind == "search" and key in places) or (kind == "reverse" and key in spots):
                 self.db.execute("DELETE FROM geocodes WHERE query = ?", (query,))
+
+    def _asked_for(self):
+        """Ciò di cui si può chiedere a Nominatim: i luoghi detti in un messaggio o in coda, e i punti
+        delle foto."""
+        said = {_said(r[0]) for r in self.db.execute(
+            "SELECT place FROM mentions WHERE place IS NOT NULL UNION SELECT query FROM places_todo"
+            " WHERE query IS NOT NULL")}
+        shot = {_spot(*r) for r in self.db.execute(
+            "SELECT shot_latitude, shot_longitude FROM items WHERE shot_latitude IS NOT NULL"
+            " AND shot_longitude IS NOT NULL")}
+        return said, shot
 
     def scrub(self):
         """Via le tracce di ciò che si è cancellato: l'indice del testo si compatta (una
@@ -958,10 +972,19 @@ class Coppermind:
         row = self.db.execute("SELECT result FROM geocodes WHERE query = ?", (query,)).fetchone()
         return (True, json.loads(row[0]) if row[0] else None) if row else (False, None)
 
-    def keep_geocode(self, query, result):
+    def keep_geocode(self, query, result, forgets=None):
+        """Conserva ciò che Nominatim ha risposto a query. forgets è il valore di self.forgets quando
+        la si è chiesta: se nel frattempo si è dimenticato un messaggio, la risposta si conserva solo
+        se qualcuno parla ancora di quel luogo o di quel punto. True se conservata."""
         with transaction(self.db):
+            if forgets is not None and forgets != self.forgets:
+                said, shot = self._asked_for()
+                kind, key = _geocode_key(query)
+                if not ((kind == "search" and key in said) or (kind == "reverse" and key in shot)):
+                    return False
             self.db.execute("INSERT OR REPLACE INTO geocodes (query, result, asked_at) VALUES (?, ?, ?)",
                             (query, json.dumps(result, ensure_ascii=False) if result else None, self.clock()))
+        return True
 
     def near(self, latitude, longitude, km, *, kind=None, source=None, since=None, until=None, limit=10):
         """Gli elementi con un luogo entro km chilometri dal punto dato, fra quelli che rispondono ai

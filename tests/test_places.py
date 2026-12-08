@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from urllib.parse import urlencode
 
-from sazed_agent.coppermind import Coppermind
+from sazed_agent.coppermind import Coppermind, Draft, search_key
 from sazed_agent.journal import Journal
 from sazed_agent.places import Place, Places
 from sazed_agent.reader import Reader, ReadError
@@ -62,6 +62,28 @@ class PlacesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.places.reverse(37.0601, 15.2932, "it")).name, "Ortigia, Siracusa, Sicilia, Italia")
         self.reverse(38.5, 14.0, {"error": "Unable to geocode"})  # in mezzo al mare
         self.assertIsNone(await self.places.reverse(38.5, 14.0, "it"))
+
+    async def test_an_answer_for_a_place_forgotten_meanwhile_is_not_kept(self):
+        [a, b] = [self.memory.save(42, n, 1000 + n, [Draft("photo", media={"file_unique_id": f"P{n}"})])[0].item
+                  for n in (10, 11)]
+        self.memory.told(42, 20, 1020, {a.id: ("Siracusa", None)})
+        self.memory.told(42, 21, 1021, {b.id: ("Catania", None)})
+        forgetting, get_json = [], self.places.reader.get_json
+
+        async def meanwhile(*args, **kwargs):  # /dimentica mentre Nominatim risponde
+            data = await get_json(*args, **kwargs)
+            if forgetting:
+                self.memory.forget(42, forgetting.pop())
+            return data
+        self.places.reader.get_json = meanwhile
+        self.search("Siracusa", [SIRACUSA])
+        forgetting.append(20)
+        self.assertIsNotNone(await self.places.search("Siracusa", "it"))  # chi chiedeva ha la risposta
+        self.assertEqual(self.memory.geocode(search_key("Siracusa", "it")), (False, None))  # ma non resta
+        self.search("Catania", [SIRACUSA])
+        forgetting.append(10)  # un altro messaggio: Catania la dice ancora il 21
+        await self.places.search("Catania", "it")
+        self.assertTrue(self.memory.geocode(search_key("Catania", "it"))[0])
 
     async def test_answers_are_kept_and_the_service_is_asked_at_most_once_a_second(self):
         self.search("Siracusa", [SIRACUSA])

@@ -147,7 +147,7 @@ class Processor:
                  listen_wait=LISTEN_WAIT, documents=None, lookup=None, big_files=None, meanings=None,
                  places=None):
         self.journal, self.telegram = journal, telegram
-        telegram.on_sent = journal.note_sent  # le risposte a un messaggio, per toglierle con lui se si dimentica
+        telegram.on_sent = self._sent  # le risposte a un messaggio, per toglierle con lui se si dimentica
         self.memory = memory or Coppermind(journal.db, clock)  # nello stesso database del registro
         self.claude = claude  # senza, le parole accompagnano i link o sono una nota, e nulla si descrive
         self.reader = reader  # senza, i link non si leggono
@@ -167,6 +167,15 @@ class Processor:
         self.wake = {lane: asyncio.Event() for lane in ("commands", "intake", "answers", "reading", "meaning",
                                                          "places")}
         self.watched = set()  # i reel di cui, nella lettura in corso, il video è già arrivato
+
+    def _sent(self, chat_id, message_id, reply_to):
+        """Un messaggio di sazed in risposta a uno dell'utente: si annota, per toglierlo dalla chat con
+        lui. True se l'utente l'ha già dimenticato: è partito tardi, e Telegram lo toglie subito."""
+        self.journal.note_sent(chat_id, message_id, reply_to)
+        if not self.journal.forgotten_message(chat_id, reply_to):
+            return False
+        log.info("un messaggio di sazed è partito dopo che l'utente ha dimenticato quello a cui risponde: si toglie")
+        return True
 
     def notify(self):
         """C'è lavoro nuovo nel registro: sveglia le corsie."""
@@ -495,6 +504,8 @@ class Processor:
             if self.journal.forgotten(entry):
                 return
             await self._rest_of_reply(entry)
+            if self.journal.forgotten(entry):  # dimenticato mentre partiva la risposta
+                return
             await self._send_back(entry)  # dopo un arresto si rimandano tutti: meglio un doppione
             self.journal.advance(entry.update_id, "answered")
             state = "answered"
@@ -510,8 +521,9 @@ class Processor:
         _, hello = self._voice(entry)
         parts = _parts(f"{hello}, {entry.reply_text}")
         for n in range(entry.reply_parts, len(parts)):
-            part = await self.telegram.send_message(entry.chat_id, parts[n])
-            self.journal.note_sent(entry.chat_id, part, entry.message_id)  # anche lei è una risposta a quel messaggio
+            if self.journal.forgotten(entry):  # dimenticato fra una parte e l'altra: le altre non partono
+                return
+            await self.telegram.send_message(entry.chat_id, parts[n], answers=entry.message_id)
             self.journal.set_reply_parts(entry.update_id, n + 1)
         if len(parts) > 1:
             log.info("elemento %s: risposta lunga, in %d messaggi", entry.update_id, len(parts))
@@ -537,6 +549,8 @@ class Processor:
         nella chat (R6); se non c'è più, il file dal suo file_id; se Telegram non ha più neanche
         quello, lo si dice. Un errore da riprovare fa ripetere il passo."""
         for item in (self.memory.get(item_id) for item_id in entry.send_back):
+            if self.journal.forgotten(entry):  # dimenticato mentre partivano i file: gli altri non partono
+                return
             if item is None or item.source not in FILES:
                 continue
             try:
