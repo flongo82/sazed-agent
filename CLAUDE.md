@@ -122,7 +122,7 @@ scripts/contract-test.sh           # agente contro il Worker in wrangler dev (No
 scripts/run.sh                     # avvia l'agente a mano nel container (podman stop sazed-agent)
 scripts/install-service.sh         # l'agente come servizio dell'utente (Quadlet): --remove, --print
 scripts/install-backup.sh          # copia giornaliera di coppermind in [backup] directory: --remove
-scripts/backup.py                  # una copia adesso (gira sul computer, solo libreria standard)
+scripts/backup.py                  # una copia adesso e l'oblio nelle copie (sul computer)
 systemctl --user restart sazed-agent   # dopo scripts/build.sh, con il servizio
 journalctl --user -u sazed-agent -f    # i log del servizio
 scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente acceso)
@@ -188,11 +188,12 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
   `reverse_key`); una risposta di Nominatim chiesta prima di un oblio (`forgets`) si conserva solo
   se qualcuno parla ancora di quel luogo. Il lavoro in corso si ferma: prima di ogni parte di una
   risposta lunga e di ogni file si ricontrolla, e un messaggio partito in risposta a uno già
-  dimenticato (`on_sent` restituisce True) Telegram lo toglie appena arriva. Restano le copie di
-  backup di prima (finché la rotazione non le sostituisce), le risposte di sazed ad altri
-  messaggi che ne parlano e il luogo cercato per rispondere a una domanda dimenticata. Oltre le
-  48 ore Telegram non lascia cancellare: il messaggio resta in chat e la domanda diventa un
-  avviso che lo dice. Senza risposta a un messaggio sazed spiega come si fa; un messaggio che
+  dimenticato (`on_sent` restituisce True) Telegram lo toglie appena arriva. Le copie di backup di
+  prima lo dimenticano alla copia successiva (`forget_in_copies` di `scripts/backup.py`). Restano
+  le versioni precedenti che un client di sincronizzazione tiene per un po', le risposte di sazed
+  ad altri messaggi che ne parlano e il luogo cercato per rispondere a una domanda dimenticata.
+  Oltre le 48 ore Telegram non lascia cancellare: il messaggio resta in chat e la domanda
+  diventa un avviso che lo dice. Senza risposta a un messaggio sazed spiega come si fa; un messaggio che
   non custodisce non ha nulla da dimenticare.
 - Il codice salva, il modello interpreta: ingresso, link e file si custodiscono prima di
   chiamare Claude; Claude restituisce come dati strutturati a che cosa servono le parole e la
@@ -257,9 +258,14 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
   libere e gratuite: la ricerca web di Claude è a pagamento e l'utente non la vuole.
 - Backup del database a caldo con l'API di backup di SQLite, mai copiando il file in uso. Su un
   altro disco la copia passa da un file nascosto creato con `mkstemp` (0600 da subito, nome
-  unico), tolto se qualcosa va storto. La
-  copia del timer aspetta due minuti (`ExecStartPre`): dopo un risveglio l'agente deve prima
-  ricollegarsi e salvare ciò che il Worker ha tenuto per lui.
+  unico), tolto se qualcosa va storto. Dopo la copia del giorno, ogni copia più vecchia che tiene
+  ancora un messaggio dimenticato (`/dimentica`) passa dallo stesso oblio dell'agente (`Journal` e
+  `Coppermind` importati dal repository, in una cartella privata accanto al database), perde le
+  tracce (`scrub`, `VACUUM`) e sostituisce la vecchia in un colpo solo, con la sua data; le altre
+  non si toccano, e una che non riesce si nomina senza fermare le altre. Per questo `journal.py`
+  e `coppermind.py` si importano con la sola libreria standard: numpy solo dentro le funzioni dei
+  significati. La copia del timer aspetta due minuti (`ExecStartPre`): dopo un risveglio l'agente
+  deve prima ricollegarsi e salvare ciò che il Worker ha tenuto per lui.
 - Le parole mandate insieme a un link o a un file (anche il titolo che il pulsante Condividi
   mette prima del link) sono un commento a quell'elemento, non una nota a sé. L'intenzione fra
   gli argomenti (da leggere, da provare, da comprare) viene solo dalle parole dell'utente: di

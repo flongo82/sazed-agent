@@ -515,6 +515,12 @@ def _quoted(node):
     return found
 
 
+def quotes(update, refs):
+    """True se l'update tiene ancora una copia intera di uno dei messaggi refs ((chat, message_id)),
+    che _strip ridurrebbe; l'update non cambia."""
+    return _strip(json.loads(json.dumps(update)), refs)
+
+
 def _strip(node, refs):
     """Le copie dei messaggi refs ((chat, message_id)) citate dentro un update restano BARE, e il
     brano citato (quote) di chi risponde loro se ne va. True se ha tolto qualcosa."""

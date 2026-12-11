@@ -1,14 +1,17 @@
 """scripts/backup.py: una copia di coppermind coerente, controllata, compressa e messa nella cartella
 in un colpo solo, con le più vecchie tolte oltre keep; gli altri file della cartella restano."""
 
+import contextlib
 import datetime
 import gzip
 import importlib.util
+import io
 import os
 import shutil
 import sqlite3
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -105,6 +108,82 @@ class BackupTest(unittest.TestCase):
             self.run_on(14)
         self.assertEqual(list(folder.iterdir()), [])
         self.assertEqual([p.name for p in (self.dir / "data").iterdir() if p.name.startswith(".backup")], [])
+
+    def mistake(self):
+        """Ada manda un vocale per sbaglio (messaggio 20) e poi chiede di dimenticarlo (21, che lo cita)."""
+        said = {"message_id": 20, "date": 1, "chat": {"id": 42, "type": "private"}, "from": {"id": 42, "first_name": "Ada"},
+                "text": "parole qwxyzzy per sbaglio"}
+        self.journal.record(5, {"update_id": 5, "message": said}, "acquisition")
+        self.memory.save(42, 20, 1, [Draft("note", note=said["text"])])
+        self.journal.record(6, {"update_id": 6, "message": dict(said, message_id=21, text="/dimentica",
+                                                                  reply_to_message=dict(said))}, "commands")
+
+    def forget_mistake(self):
+        self.journal.forget(42, 20)
+        self.memory.forget(42, 20)
+        self.memory.scrub()
+
+    def unpacked(self, name):
+        raw = gzip.decompress((self.drive / "sazed" / name).read_bytes())
+        path = self.dir / f"unpacked-{name}.db"
+        path.write_bytes(raw)
+        return raw, sqlite3.connect(path)
+
+    def test_a_message_forgotten_later_leaves_the_older_copies_too(self):
+        self.mistake()
+        self.run_on(1), self.run_on(2)
+        self.forget_mistake()
+        self.run_on(3)  # fatta dopo: non tiene nulla
+        copies = {day: self.drive / "sazed" / f"coppermind-2026-11-0{day}.db.gz" for day in (1, 2, 3)}
+        for day, path in copies.items():
+            os.utime(path, (1_000_000 * day, 1_000_000 * day))
+        untouched = copies[3].read_bytes()
+        self.assertIn(b"qwxyzzy", self.unpacked(copies[1].name)[0])
+        self.assertEqual(backup.forget_in_copies(self.dir / "config.toml"), [copies[1].name, copies[2].name])
+        for day in (1, 2):
+            raw, db = self.unpacked(copies[day].name)
+            self.addCleanup(db.close)
+            self.assertNotIn(b"qwxyzzy", raw)
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM items").fetchone()[0], 2)  # il resto c'è tutto
+            self.assertIsNotNone(db.execute("SELECT forgotten_at FROM inbox WHERE update_id = 5").fetchone()[0])
+            self.assertEqual((copies[day].stat().st_mtime, stat.S_IMODE(copies[day].stat().st_mode)),
+                             (1_000_000 * day, 0o600))  # sempre la copia di quel giorno, privata
+        self.assertEqual((copies[3].read_bytes(), copies[3].stat().st_mtime), (untouched, 3_000_000))
+        self.assertEqual(backup.forget_in_copies(self.dir / "config.toml"), [])  # rifatto: nulla da riscrivere
+
+    def test_a_copy_that_kept_only_a_whole_quote_loses_it_too(self):
+        self.mistake()
+        command = self.journal.db.execute("SELECT payload FROM inbox WHERE update_id = 6").fetchone()[0]
+        self.forget_mistake()
+        self.journal.db.execute("UPDATE inbox SET payload = ? WHERE update_id = 6", (command,))  # come una versione di prima
+        self.run_on(1)
+        self.assertIn(b"qwxyzzy", self.unpacked("coppermind-2026-11-01.db.gz")[0])
+        self.assertEqual(backup.forget_in_copies(self.dir / "config.toml"), ["coppermind-2026-11-01.db.gz"])
+        self.assertNotIn(b"qwxyzzy", self.unpacked("coppermind-2026-11-01.db.gz")[0])
+
+    def test_a_copy_that_cannot_forget_is_named_and_the_others_forget_all_the_same(self):
+        self.mistake()
+        self.run_on(1)
+        self.forget_mistake()
+        broken = self.drive / "sazed" / "coppermind-2026-11-05.db.gz"
+        broken.write_bytes(b"non una copia")
+        with self.assertRaises(backup.ForgetError) as ctx:
+            backup.forget_in_copies(self.dir / "config.toml")
+        self.assertIn(broken.name, str(ctx.exception))
+        self.assertEqual(broken.read_bytes(), b"non una copia")
+        self.assertNotIn(b"qwxyzzy", self.unpacked("coppermind-2026-11-01.db.gz")[0])
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(backup.main(["backup.py", str(self.dir / "config.toml")]), 1)
+        self.assertIn("saved as", out.getvalue())  # la copia del giorno c'è comunque
+        self.assertIn(broken.name, err.getvalue())
+
+    def test_the_agents_forget_needs_only_the_standard_library(self):
+        code = ("import sys; sys.modules['numpy'] = None; sys.path.insert(0, sys.argv[1]);"
+                " import sazed_agent.journal, sazed_agent.coppermind")
+        done = subprocess.run([sys.executable, "-c", code, str(SCRIPT.parent.parent)], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_old_copies_go_beyond_keep_and_other_files_stay(self):
         self.config(self.drive / "sazed", keep=2)

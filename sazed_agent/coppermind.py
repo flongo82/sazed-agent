@@ -51,8 +51,6 @@ import sqlite3
 import time
 import unicodedata
 from dataclasses import dataclass
-
-import numpy
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -791,6 +789,7 @@ class Coppermind:
     def set_meaning(self, item_id, model, vector, updated_at):
         """Il vettore di un elemento com'era a updated_at (il suo items.updated_at). Se nel frattempo
         l'elemento è sparito, nulla."""
+        import numpy  # solo per i significati: il resto va con la libreria standard (anche scripts/backup.py)
         with transaction(self.db):
             if self.db.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone():
                 self.db.execute(
@@ -810,6 +809,7 @@ class Coppermind:
             f" WHERE meanings.model = ?{''.join(' AND ' + w for w in where)}", (model, *params)).fetchall()
         if not rows:
             return []
+        import numpy
         matrix = numpy.frombuffer(b"".join(r["meaning"] for r in rows), dtype=numpy.float32).reshape(len(rows), -1)
         scores = matrix @ numpy.asarray(vector, dtype=numpy.float32)
         best = numpy.argsort(-scores)[:limit]

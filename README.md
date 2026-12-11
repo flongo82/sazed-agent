@@ -80,9 +80,10 @@ button taps, your replies to it, and any that arrive later); the text index is c
 WAL emptied and freed pages zeroed (`secure_delete`), and Nominatim's answers about places nobody
 mentions any more are dropped, even when they arrive after the Yes. Work still in flight stops:
 the rest of a long answer and the files it sends back do not leave, and whatever was already on
-its way is removed from the chat as soon as it arrives. Not touched: backup copies made before
-(until the rotation replaces them), sazed's answers to other messages that may mention it, and
-a place looked up to answer a forgotten question. Telegram lets bots delete messages for 48
+its way is removed from the chat as soon as it arrives. Backup copies made before forget it too,
+at the next daily copy (or at once with `scripts/backup.py`). Not touched: earlier versions of a
+copy that a sync client may keep for a while, sazed's answers to other messages that may mention
+it, and a place looked up to answer a forgotten question. Telegram lets bots delete messages for 48
 hours only: an older message is forgotten all the same, and sazed tells you to delete it
 yourself.
 
@@ -198,7 +199,11 @@ else leaves your computer. Place data © OpenStreetMap contributors, under the O
 The daily copy (`scripts/backup.py`, run by a timer of your user) is taken with SQLite's backup
 API while the agent runs, checked, compressed and moved into the folder in one step, readable
 only by you; on another disk it goes through a hidden file with a name of its own, private from
-the start and removed if the copy fails. The last 14 stay. Each copy waits two minutes after the timer fires: after the
+the start and removed if the copy fails. The last 14 stay. Then each older copy that still holds a
+message forgotten since (`/dimentica`) goes through the agent's own forget, loses the traces and
+replaces the old one in one step, keeping its date; the others are not touched. The agent's
+journal and coppermind modules need nothing but the standard library for this (numpy only for
+meanings). Each copy waits two minutes after the timer fires: after the
 computer wakes up, the agent first reconnects and saves what the Worker kept for it meanwhile,
 so the copy has it too. To restore one, stop the agent, then
 `gunzip -c <copy> > data/coppermind.db`, remove `data/coppermind.db-wal` and `-shm`, and start it
