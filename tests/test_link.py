@@ -2,6 +2,7 @@
 
 import asyncio
 import shutil
+import socket
 import tempfile
 import time
 import unittest
@@ -9,7 +10,7 @@ from pathlib import Path
 
 from sazed_agent.journal import Journal
 from sazed_agent.lanes import lane_for
-from sazed_agent.link import Replaced, WorkerLink, agent_url
+from sazed_agent.link import Replaced, Unreachable, WorkerLink, agent_url
 from tests.fake_worker import TOKEN, FakeWorker
 
 
@@ -46,13 +47,13 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
         self.stop = asyncio.Event()
         self.recorded = 0
 
-    def make_link(self, token=TOKEN, fail_times=0, wall=time.time):
+    def make_link(self, token=TOKEN, fail_times=0, wall=time.time, **more):
         def on_recorded():
             self.recorded += 1
         journal = RecordingJournal(self.journal, self.worker.events, fail_times)
         return WorkerLink(self.worker.url, token, journal, lane_for, ping_interval=0.5,
                           pong_timeout=0.2, on_recorded=on_recorded, backoff=(0.05, 0.1, 0.2),
-                          wall=wall, jitter=lambda a, b: 1.0)
+                          wall=wall, jitter=lambda a, b: 1.0, **more)
 
     async def start(self, link):
         task = asyncio.create_task(link.run(self.stop))
@@ -159,6 +160,32 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("un altro agente", logs.output[0])
         await asyncio.sleep(0.3)  # oltre la prima attesa prima di riprovare
         self.assertEqual(self.worker.connections, 1)
+
+    async def test_an_agent_that_never_reaches_the_worker_stops_instead_of_waiting_forever(self):
+        def no_network(*args, **kwargs):  # come in un container nato senza rete
+            raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+        link = self.make_link(connect=no_network, unreached_grace=0.25)
+        task = asyncio.create_task(link.run(self.stop))
+        with self.assertLogs("sazed_agent.link", level="ERROR") as logs:
+            with self.assertRaises(Unreachable):
+                await asyncio.wait_for(task, 2)
+        self.assertIn("non si è mai raggiunto", logs.output[0])
+        self.assertGreaterEqual(len(link.delays), 2)  # prima ha riprovato, per tutto il tempo concesso
+
+    async def test_once_the_worker_was_reached_the_agent_keeps_trying_for_as_long_as_it_takes(self):
+        link = self.make_link(unreached_grace=0.1)
+        task = await self.start(link)
+        await self.until(lambda: self.worker.hellos == 1)
+        await self.worker.stop()  # il computer resta senza rete: nessuno risponde più
+        await self.until(lambda: len(link.delays) >= 5)  # ben oltre il tempo concesso
+        self.assertFalse(task.done())
+
+    async def test_a_refusal_from_the_worker_is_not_a_missing_network(self):
+        link = self.make_link(token="sbagliato", unreached_grace=0.1)
+        task = await self.start(link)
+        await self.until(lambda: len(link.delays) >= 5)  # ben oltre il tempo concesso
+        self.assertFalse(task.done())
+        self.assertGreaterEqual(self.worker.rejected, 5)
 
     async def test_frames_that_are_not_objects_are_ignored(self):
         link = self.make_link()

@@ -22,7 +22,7 @@ from .coppermind import Coppermind, CoppermindError
 from .documents import Documents
 from .journal import Journal
 from .lanes import Processor, lane_for
-from .link import Replaced, WorkerLink, agent_url
+from .link import Replaced, Unreachable, WorkerLink, agent_url
 from .listener import Listener
 from .lookup import Lookup
 from .places import Places
@@ -265,6 +265,10 @@ def main(argv=None):
         print("Fermato: un altro agente si è collegato al Worker al posto di questo, e ne deve "
               "girare uno solo.", file=sys.stderr)
         return 2
+    except Unreachable:
+        print("Fermato: dall'avvio il Worker non si è mai raggiunto. Con il servizio l'agente "
+              "riparte da solo, con una rete nuova.", file=sys.stderr)
+        return 1
     return 0
 
 

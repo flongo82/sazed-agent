@@ -13,7 +13,7 @@ from unittest import mock
 
 from sazed_agent.__main__ import AlreadyRunning, LanesStopped, main, serve, single_instance
 from sazed_agent.lanes import Processor
-from sazed_agent.link import Replaced
+from sazed_agent.link import Replaced, Unreachable
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "config.example.toml"
 
@@ -110,6 +110,13 @@ class SingleInstance(unittest.TestCase):
             code = main(["--config", "config.toml", "run"])  # run è finto: il file non serve
         self.assertEqual(code, 2)
         self.assertIn("un altro agente", err.getvalue())
+
+    def test_an_agent_that_never_reached_the_worker_exits_so_that_the_service_starts_it_again(self):
+        err = io.StringIO()
+        with mock.patch("sazed_agent.__main__.run", side_effect=Unreachable()), contextlib.redirect_stderr(err):
+            code = main(["--config", "config.toml", "run"])
+        self.assertEqual(code, 1)  # non 2: con 2 il servizio non riparte
+        self.assertIn("non si è mai raggiunto", err.getvalue())
 
     def test_run_without_configuration(self):
         err = io.StringIO()

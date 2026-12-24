@@ -140,6 +140,11 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
 - Un solo agente per Worker: sul codice 4000 (un altro agente ha preso il posto di questo)
   l'agente si ferma con il codice di uscita 2, senza ricollegarsi. I frame del Worker che non
   sono oggetti JSON si ignorano.
+- Un agente che dall'avvio non ha mai raggiunto il Worker si ferma dopo `UNREACHED_GRACE` (60 s
+  da sveglio) con il codice 1 (`Unreachable`), e il servizio lo fa ripartire: un container nato
+  mentre il computer non aveva rete non la ritrova più (pasta copia la rete del computer alla
+  nascita), solo un container nuovo. Basta che il Worker abbia risposto una volta, anche con un
+  rifiuto, e l'agente non si ferma più per questo: se poi la rete manca, riprova quanto serve.
 - Ogni messaggio ricevuto si scrive subito nel registro locale degli ingressi (stesso
   database di coppermind) e solo allora si conferma al Worker con `ack`. Il registro è
   idempotente sull'`update_id`: un messaggio riconsegnato non crea un secondo elemento.

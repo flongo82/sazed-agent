@@ -12,6 +12,13 @@ scalzerebbero a vicenda e dividerebbero i messaggi fra due registri.
 Se la connessione cade si riprova con attese crescenti. Se il computer si è sospeso (il tempo
 di parete è corso più di quello monotono, che durante la sospensione si ferma) si riprova
 subito, senza attese.
+
+Un agente che dall'avvio non ha mai raggiunto il Worker non aspetta per sempre: dopo
+UNREACHED_GRACE secondi si ferma con un errore, e il servizio lo fa ripartire. Un container nato
+mentre il computer non aveva rete (subito prima di una sospensione, per esempio) non la ritrova
+più, nemmeno quando il computer torna in linea: solo un container nuovo la riprende. Una volta
+raggiunto il Worker, anche solo per un rifiuto, la rete di questo container è buona e si riprova
+quanto serve, senza interrompere il lavoro delle corsie.
 """
 
 import asyncio
@@ -27,6 +34,7 @@ log = logging.getLogger("sazed_agent.link")
 
 BACKOFF = (1, 2, 4, 8, 16, 32, 60)
 REPLACED = 4000  # il codice con cui il Worker chiude la connessione di un agente sostituito
+UNREACHED_GRACE = 60  # secondi, da svegli, senza mai raggiungere il Worker dall'avvio: poi ci si ferma
 
 
 class ConnectionLost(Exception):
@@ -39,6 +47,10 @@ class PongTimeout(Exception):
 
 class Suspended(Exception):
     """Il computer si è sospeso: la connessione va rifatta subito."""
+
+
+class Unreachable(Exception):
+    """Dall'avvio il Worker non si è mai raggiunto: da questo container la rete non c'è."""
 
 
 class Replaced(Exception):
@@ -56,21 +68,25 @@ def agent_url(worker_url):
 class WorkerLink:
     def __init__(self, url, token, journal, lane_for, ping_interval, pong_timeout,
                  on_recorded=None, backoff=BACKOFF, connect=ws_connect,
-                 monotonic=time.monotonic, wall=time.time, jitter=random.uniform):
+                 monotonic=time.monotonic, wall=time.time, jitter=random.uniform,
+                 unreached_grace=UNREACHED_GRACE):
         self.url, self.token = url, token
         self.journal, self.lane_for, self.on_recorded = journal, lane_for, on_recorded
         self.ping_interval, self.pong_timeout = ping_interval, pong_timeout
         self.backoff, self.connect = backoff, connect
         self.monotonic, self.wall, self.jitter = monotonic, wall, jitter
+        self.unreached_grace = unreached_grace
         self.connected = asyncio.Event()
         self.worker_pending = None  # ultimo numero di elementi in coda annunciato dal Worker
         self.delays = []            # attese fatte prima di riprovare, per i log e i test
         self._healthy = False
+        self._reached = False       # il Worker ha risposto almeno una volta: da qui la rete c'è
         self._last_pong = 0.0
 
     async def run(self, stop):
         """Resta collegato finché stop non viene impostato."""
         attempt = 0
+        started = self.monotonic()
         while not stop.is_set():
             try:
                 await self._session(stop)
@@ -83,8 +99,14 @@ class WorkerLink:
                 raise
             except (OSError, WebSocketException, ConnectionLost, PongTimeout, TimeoutError) as err:
                 log.warning("connessione con il Worker persa: %s", err or type(err).__name__)
+                if isinstance(err, WebSocketException):  # qualcuno ha risposto, anche solo per rifiutare
+                    self._reached = True
             if stop.is_set():
                 break
+            if not self._reached and self.monotonic() - started >= self.unreached_grace:
+                log.error("dall'avvio il Worker non si è mai raggiunto: mi fermo, e il servizio riparte"
+                          " con una rete nuova")
+                raise Unreachable()
             if self._healthy:  # la sessione aveva funzionato: si riparte dall'attesa più breve
                 attempt = 0
             delay = self.backoff[min(attempt, len(self.backoff) - 1)] * self.jitter(0.8, 1.2)
@@ -102,6 +124,7 @@ class WorkerLink:
         async with self.connect(self.url, additional_headers=headers, ping_interval=None,
                                 open_timeout=15, close_timeout=5) as ws:
             log.info("collegato al Worker")
+            self._reached = True
             self.connected.set()
             tasks = []
             try:
