@@ -663,12 +663,13 @@ class Coppermind:
                     (self.clock(), self.clock(), item_id))
         return True
 
-    def read_again(self, item_id, chat_id):
+    def read_again(self, item_id, chat_id, gone=False):
         """Una lettura fallita di un elemento della chat chat_id, che l'utente chiede di riprovare:
-        torna da leggere, con i tentativi azzerati. False se non è fallita (o non c'è)."""
+        torna da leggere, con i tentativi azzerati. False se non è fallita (o non c'è). Con gone
+        vale invece per una fonte risultata sparita: un ultimo controllo prima di toglierla."""
         with transaction(self.db):
             row = self.db.execute("SELECT extraction, chat_id FROM items WHERE id = ?", (item_id,)).fetchone()
-            if row is None or row["extraction"] != "failed" or row["chat_id"] != chat_id:
+            if row is None or row["extraction"] != ("unavailable" if gone else "failed") or row["chat_id"] != chat_id:
                 return False
             self.db.execute("UPDATE items SET extraction = 'pending', read_attempts = 0, next_read_at = ?,"
                             " reading = reading + 1, read_error = NULL, retryable = 0, updated_at = ? WHERE id = ?",
@@ -685,6 +686,27 @@ class Coppermind:
             " COALESCE(SUM(extraction = 'unavailable' OR extraction = 'failed' AND NOT retryable), 0)"
             " FROM items WHERE chat_id = ? AND note IS NULL", (chat_id,)).fetchone()
         return {"retry": retry, "lost": lost}
+
+    def gone(self, chat_id):
+        """I link della chat la cui fonte è sparita e che non hanno parole dell'utente: ciò che si
+        può togliere senza perdere nulla. Non i file: restano nella chat, e l'elemento dice dove. Né
+        ciò che esiste ma non si lascia leggere (un accesso negato): quel link serve ancora."""
+        rows = self.db.execute("SELECT * FROM items WHERE chat_id = ? AND source = 'link' AND extraction ="
+                               " 'unavailable' AND note IS NULL ORDER BY id", (chat_id,))
+        return [_item(r) for r in rows]
+
+    def let_go(self, chat_id, item_ids):
+        """Toglie da coppermind, fra questi elementi della chat, quelli che sono ancora link spariti
+        e senza parole dell'utente (gone), con le righe dei messaggi che li portano. Gli altri
+        restano come sono. Restituisce i numeri di quelli tolti."""
+        left = []
+        with transaction(self.db):
+            for item_id in item_ids:
+                done = self.db.execute("DELETE FROM items WHERE id = ? AND chat_id = ? AND source = 'link'"
+                                       " AND extraction = 'unavailable' AND note IS NULL", (item_id, chat_id))
+                if done.rowcount:
+                    left.append(item_id)
+        return left
 
     def to_retry(self, chat_id, limit=None):
         """Gli elementi della chat la cui lettura è da riprovare, i più recenti per primi; non

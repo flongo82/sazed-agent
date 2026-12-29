@@ -307,6 +307,37 @@ class Retryable(Base):
         self.assertFalse(self.memory.get(down.id).retryable)
         self.assertEqual(self.memory.to_retry(42), [])
 
+    def test_only_links_that_are_gone_and_have_no_words_of_the_user_can_be_let_go(self):
+        def link(n):
+            return self.save(n, Draft("link", url=f"https://example.com/{n}"))[0].item
+        gone, mine, closed, down, brought = link(10), link(11), link(12), link(13), link(-7)  # l'ultimo, importato
+        photo = self.save(14, Draft("photo", media={"file_unique_id": "F"}))[0].item
+        elsewhere = self.memory.save(7, 15, day(2026, 11, 1), [Draft("link", url="https://example.com/altrove")])[0].item
+        for item in (gone, mine, brought, photo, elsewhere):
+            self.memory.read_failed(item.id, "HTTP 410", (1, 1), final="unavailable")
+        self.memory.read_failed(closed.id, "accesso negato (HTTP 403)", (1, 1), final="failed")  # c'è, non si legge
+        for _ in range(3):
+            self.memory.read_failed(down.id, "HTTP 503", (1, 1))
+        self.memory.comment(42, 20, day(2026, 11, 2), "la torta di zia", [mine.id])
+        self.assertEqual([i.id for i in self.memory.gone(42)], [gone.id, brought.id])  # non il file, né ciò che ha parole
+        # un ultimo controllo: tornano da leggere, e solo quelli spariti
+        self.assertFalse(self.memory.read_again(gone.id, 42))            # non è una lettura fallita
+        self.assertFalse(self.memory.read_again(down.id, 42, gone=True))  # non è sparito
+        self.assertFalse(self.memory.read_again(gone.id, 7, gone=True))   # non da un'altra chat
+        self.assertTrue(self.memory.read_again(gone.id, 42, gone=True))
+        self.assertTrue(self.memory.read_again(brought.id, 42, gone=True))
+        again = self.memory.get(gone.id)
+        self.assertEqual((again.extraction, again.reading, again.read_error), ("pending", gone.reading + 1, None))
+        self.memory.read_done(gone.id, "complete", title="Tornata")               # una risponde di nuovo
+        self.memory.read_failed(brought.id, "HTTP 410", (1, 1), final="unavailable")  # l'altra no
+        everything = [i.id for i in (gone, mine, closed, down, brought, photo, elsewhere)]
+        self.assertEqual(self.memory.let_go(42, everything), [brought.id])  # solo ciò che è ancora sparito, di questa chat
+        self.assertIsNone(self.memory.get(brought.id))
+        self.assertEqual(self.journal.db.execute("SELECT COUNT(*) FROM mentions WHERE item_id = ?",
+                                                 (brought.id,)).fetchone()[0], 0)
+        self.assertEqual(self.memory.count(), 6)
+        self.assertEqual(self.memory.let_go(42, everything), [])  # rifatto non cambia nulla
+
     def test_a_source_not_read_but_described_by_the_user_is_kept_not_to_retry_nor_lost(self):
         def link(n):
             return self.save(n, Draft("link", url=f"https://example.com/{n}"))[0].item

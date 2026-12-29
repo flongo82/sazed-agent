@@ -172,6 +172,20 @@ class JournalTest(unittest.TestCase):
         self.assertEqual(self.journal.get(1).state, "read")
         self.assertFalse(self.journal.db.in_transaction)
 
+    def test_an_entry_held_waits_without_an_attempt_or_an_error(self):
+        self.journal.record(1, update(1, "/bilancio"), "commands")
+        self.journal.record(2, update(2, "/stato"), "commands")
+        self.journal.hold(1, 30)
+        self.assertEqual([e.update_id for e in self.journal.due("commands", limit=None)], [2])  # il secondo non aspetta
+        held = self.journal.get(1)
+        self.assertEqual((held.state, held.attempts, held.last_error), ("received", 0, None))
+        self.assertEqual(self.journal.next_attempt("commands"), self.clock.now)  # il secondo è da fare adesso
+        self.clock.now += 30
+        self.assertEqual([e.update_id for e in self.journal.due("commands", limit=None)], [1, 2])
+        self.journal.advance(1, "done")
+        self.journal.hold(1, 30)  # uno finito non torna in attesa
+        self.assertEqual(self.journal.get(1).state, "done")
+
     def test_the_chats_are_those_that_sent_something_to_keep(self):
         self.assertEqual(self.journal.chats(), [])
         self.journal.record(1, update(1, chat=42), "acquisition")

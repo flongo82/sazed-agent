@@ -47,15 +47,15 @@ class Telegram:
             with contextlib.suppress(TelegramError):
                 await self.delete_messages(chat_id, [message_id])
 
-    async def send_message(self, chat_id, text, reply_to=None, buttons=(), answers=None):
+    async def send_message(self, chat_id, text, reply_to=None, buttons=(), answers=None, below=()):
         """Manda un messaggio, in risposta a reply_to se c'è, con dei pulsanti sotto, in fila:
-        buttons è un elenco di (testo, dati che tornano quando lo si tocca). answers è il messaggio a
-        cui risponde senza citarlo (le parti di una risposta lunga dopo la prima). Restituisce il
-        suo message_id."""
+        buttons è un elenco di (testo, dati che tornano quando lo si tocca), below un'altra fila
+        sotto la prima. answers è il messaggio a cui risponde senza citarlo (le parti di una risposta
+        lunga dopo la prima). Restituisce il suo message_id."""
         params = _replying({"chat_id": chat_id, "text": text}, reply_to)
-        if buttons:
-            params["reply_markup"] = {"inline_keyboard": [[{"text": text, "callback_data": data}
-                                                           for text, data in buttons]]}
+        if buttons or below:
+            params["reply_markup"] = {"inline_keyboard": [[{"text": label, "callback_data": data}
+                                                           for label, data in row] for row in (buttons, below) if row]}
         result = await self.call("sendMessage", params)
         await self._sent(chat_id, result["message_id"], reply_to if reply_to is not None else answers)
         return result["message_id"]

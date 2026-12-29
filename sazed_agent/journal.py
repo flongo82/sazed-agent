@@ -418,6 +418,14 @@ class Journal:
             )
         return state
 
+    def hold(self, update_id, seconds):
+        """Un elemento che aspetta qualcosa che non dipende da lui (delle riletture): lo si riguarda
+        fra seconds secondi, senza contare un tentativo né annotare un errore."""
+        with self.transaction():
+            now = self.clock()
+            self.db.execute("UPDATE inbox SET next_attempt_at = ?, updated_at = ? WHERE update_id = ?"
+                            " AND state NOT IN ('done', 'failed')", (now + seconds, now, update_id))
+
     def postpone(self, update_id, seconds, error):
         """Rimanda un elemento senza contare un tentativo: il problema non è suo (per esempio
         un token rifiutato), e non deve fargli consumare le attese."""

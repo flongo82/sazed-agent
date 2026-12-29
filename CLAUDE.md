@@ -181,6 +181,19 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
   come per l'avviso che chiede due parole. Il Riprova sotto quell'avviso invece vale. I suoi
   pulsanti (`show:retry`, `retry:all`) e «Più indietro» (`show:retry:<message_id>:<tipo>:<n>`,
   un segno nella chat, non una posizione) vanno anch'essi nella corsia dei comandi.
+- La pulizia delle fonti sparite (29 dicembre 2026): sotto `/bilancio`, in una fila sua, «Togli le
+  sparite» (`clean:ask`) quando ci sono link `unavailable` senza parole dell'utente
+  (`Coppermind.gone`: mai i file, che restano in chat, né ciò che esiste ma non si lascia leggere,
+  né ciò che ha una nota). sazed dice quanti sono e chiede conferma (`clean:yes|no`). Con il Sì
+  tornano da leggere per un ultimo controllo (`read_again(..., gone=True)`) e il tocco resta
+  aperto nel registro (`Journal.hold`, ogni `CLEAN_POLL` secondi) con ciò che ha chiesto annotato
+  in `interpretation` (`cleaning`: chat, domanda, elementi, poi l'esito); la corsia di lettura li
+  riguarda senza reazioni né avvisi (`_rechecked`), al passo degli importati se lo sono. Finite le
+  riletture, ciò che è ancora sparito esce da coppermind (`let_go`, con l'esito nella stessa
+  transazione) e sazed dice com'è andata in risposta alla sua domanda, una volta sola anche dopo
+  un arresto: quanti usciti, quanti rispondono di nuovo (👍 sul loro messaggio), quanti non si
+  sono lasciati controllare. Una pulizia per chat alla volta. Non è un oblio: i messaggi restano
+  in chat e nel registro, e non si tocca nulla nelle copie di backup.
 - `/dimentica` (`/forget`), in risposta a un messaggio mandato per sbaglio, va nella corsia dei
   comandi: sazed chiede conferma in risposta a quel messaggio (pulsanti `forget:yes|no:<messaggio>:
   <comando>`). Con il Sì il messaggio esce da coppermind (`forget()`: gli elementi che porta solo
@@ -214,7 +227,8 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
   `IMPORT_PACE` secondi, salvo che una domanda lo aspetti; conta in `/bilancio`, Riprova tutti lo
   prende e Mostrameli lo salta, dicendolo se non resta altro. Si descrive nella lingua dell'ultimo
   messaggio della chat. I file non si importano (R6: l'archivio dei file è la chat). L'importazione
-  gira ad agente fermo, con lo stesso blocco di `run`.
+  gira ad agente fermo, con lo stesso blocco di `run`. Rifatta dopo una pulizia delle fonti
+  sparite, riporta i link tolti, che si rileggono.
 - Il codice salva, il modello interpreta: ingresso, link e file si custodiscono prima di
   chiamare Claude; Claude restituisce come dati strutturati a che cosa servono le parole e la
   descrizione di ciò che si è letto; il codice controlla (elementi solo fra quelli mostrati) e

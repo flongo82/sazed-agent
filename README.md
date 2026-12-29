@@ -69,6 +69,14 @@ in neither); with something to retry, it offers Retry all, and Show them,
 which replies to each with its own Retry button, ten at a time from the most recent: tap the
 quote and the chat jumps to the message.
 
+**Lets go of sources that are gone.** When some links point to sources that no longer exist
+(the site itself says so) and you never added words of your own to them, `/balance` offers
+"Remove the gone ones". sazed says how many they are and asks for confirmation; after your Yes
+it checks each one a last time and removes from coppermind those that still do not answer, then
+tells you how it went: how many left, how many answer again and stay, how many could not be
+checked and stay. What exists but cannot be read (a site that refuses programs), files, and
+anything you described in your own words are never removed. The messages stay in the chat.
+
 **Forgets a message sent by mistake.** Reply to it with `/dimentica` (`/forget`) and sazed asks
 for confirmation; after your Yes the message is gone from coppermind (the items only it brought,
 its words, what it said about places and days) and from the conversation it remembers, and it
@@ -106,7 +114,8 @@ in after whatever arrives from the chat, one item every twenty seconds, with sit
 the queue so that none is asked many times in a row. `/balance` counts them; "Retry all" takes
 them too, while "Show me" has no message to point at. Files are not imported: the archive of
 files is the Telegram chat, so send those there. Running the import again adds nothing (a longer
-export of the same chat adds only what is new), `--dry-run` only counts, and `--remove` takes
+export of the same chat adds only what is new; links removed since as gone come back, to be read
+again), `--dry-run` only counts, and `--remove` takes
 back what an import brought. Android and iPhone exports are read, with day-first or month-first
 dates; the times are those of the phone, taken in this computer's time zone.
 

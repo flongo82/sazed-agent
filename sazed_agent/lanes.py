@@ -76,6 +76,7 @@ FORGET_WINDOW = 48 * 3600 - 300  # Telegram lascia cancellare per 48 ore: con un
 VIDEO_IF_NEEDED = ("instagram",)
 LISTEN_WAIT = 3600  # quanto un vocale aspetta la trascrizione, anche dietro un video lungo
 IMPORT_PACE = 20    # secondi fra due letture di elementi importati: tanti link insieme non sono una raffica
+CLEAN_POLL = 10     # ogni quanti secondi una pulizia guarda se le riletture che aspetta sono finite
 # Ciò che si sa leggere, e con che cosa: i link con il lettore, le foto con Claude (che le
 # guarda), vocali, audio e video con chi ascolta (Whisper), i documenti con chi li sfoglia.
 LINKS, PICTURES, RECORDINGS = ("link",), ("photo",), ("voice", "audio", "video", "video_note")
@@ -622,9 +623,10 @@ class Processor:
             log.warning("lettura dell'elemento %s: %s (%s)", item.id, err,
                         "si riproverà" if outcome == "pending" else outcome)
             if outcome != "pending":
-                await self._react(item.chat_id, item.message_id, self.reactions.unreadable)
-                # final è vuoto quando sono finiti i tentativi per un problema passeggero: lì riprovare ha senso
-                await self._say_unknown(item, "unreadable+retry" if final is None else "unreadable")
+                if item.id not in self._rechecked():  # di un ricontrollo chiesto dalla pulizia dice lei
+                    await self._react(item.chat_id, item.message_id, self.reactions.unreadable)
+                    # final è vuoto quando sono finiti i tentativi per un problema passeggero: lì riprovare ha senso
+                    await self._say_unknown(item, "unreadable+retry" if final is None else "unreadable")
                 self._read_over()
             return
         if getattr(self.memory.get(item.id), "reading", None) != item.reading:
@@ -902,7 +904,8 @@ class Processor:
 
     async def _command(self, entry):
         if "callback_query" in entry.update:
-            await self._button(entry)
+            if await self._button(entry):
+                return  # una pulizia che aspetta le sue riletture: il tocco si riguarda fra poco
             self.journal.advance(entry.update_id, "done")
             log.info("elemento %s completato: pulsante", entry.update_id)
             return
@@ -914,18 +917,20 @@ class Processor:
         balance = _command_of(entry.update) in BALANCE_COMMANDS
         if entry.reply_message_id is None:
             t, hello = self._voice(entry)
-            buttons = ()
+            buttons = below = ()
             if balance:
                 counts, readings = self.journal.balance(entry.chat_id), self.memory.readings(entry.chat_id)
                 text = t["balance"](sum(counts.values()), counts["done"], sum(counts[s] for s in ACTIVE),
                                     counts["failed"], readings["retry"], readings["lost"])
                 if counts["failed"] + readings["retry"]:
                     buttons = ((t["show_them"], "show:retry"), (t["retry_all"], "retry:all"))
+                if self.memory.gone(entry.chat_id) and not self._cleaning(entry.chat_id):
+                    below = ((t["clean_gone"], "clean:ask"),)  # le fonti sparite si possono togliere
             else:
                 counts = self.journal.counts("acquisition")
                 text = t["status"](self.bot_name, sum(counts[s] for s in ACTIVE), counts["failed"], self.memory.count())
             reply_id = await self.telegram.send_message(entry.chat_id, f"{hello}, {text}", reply_to=entry.message_id,
-                                                        buttons=buttons)
+                                                        buttons=buttons, below=below)
             self.journal.set_reply(entry.update_id, reply_id)
         self.journal.advance(entry.update_id, "done")
         log.info("elemento %s completato: %s inviato", entry.update_id, "bilancio" if balance else "stato")
@@ -945,6 +950,8 @@ class Processor:
         if data.startswith("forget:"):
             await self._forget(query, chat_id, message, t, data)
             return
+        if data.startswith("clean:"):
+            return await self._clean(entry, query, chat_id, message, t, data)
         if data.startswith("show:retry"):
             cursor = data.removeprefix("show:retry")
             before = _cursor(cursor)
@@ -1098,6 +1105,105 @@ class Processor:
         if note:
             with contextlib.suppress(TelegramError):
                 await self.telegram.edit_text(chat_id, asked, f"{hello}, {note}")
+
+    # --- la pulizia delle fonti sparite ---
+
+    def _cleanings(self):
+        """Le pulizie in corso: i tocchi che aspettano le riletture, con ciò che hanno chiesto
+        (chat, messaggio della domanda, elementi da ricontrollare, e l'esito appena c'è)."""
+        return [(e, e.interpretation["cleaning"]) for e in self.journal.pending("commands", ACTIVE)
+                if "callback_query" in e.update and (e.interpretation or {}).get("cleaning")]
+
+    def _cleaning(self, chat_id):
+        return any(work["chat"] == chat_id for _, work in self._cleanings())
+
+    def _rechecked(self):
+        """Gli elementi che una pulizia sta facendo ricontrollare: come va lo dirà lei."""
+        return {item_id for _, work in self._cleanings() for item_id in work["ids"]}
+
+    async def _clean(self, entry, query, chat_id, message, t, data):
+        """La pulizia delle fonti sparite, dal pulsante sotto il bilancio. Riguarda solo i link la
+        cui fonte non c'è più e che non hanno parole dell'utente (memory.gone). ask: sazed dice
+        quanti sono e chiede conferma. yes: tornano da leggere per un ultimo controllo, e questo
+        tocco resta in attesa (True) finché la corsia di lettura li ha riguardati tutti; allora
+        quelli ancora spariti escono da coppermind e sazed dice com'è andata, in risposta alla sua
+        domanda. no: restano, e la domanda sparisce. Ciò che si è chiesto e l'esito si annotano nel
+        registro: dopo un arresto si riprende da lì, e il conto si dice una volta sola."""
+        work = (entry.interpretation or {}).get("cleaning")
+        hello = t["hello"]((query.get("from") or {}).get("first_name"))
+        if work is not None:
+            return await self._clean_up(entry, t, hello, work)
+        asked, answer = message.get("message_id"), data.removeprefix("clean:")
+        if chat_id is None or asked is None or answer not in ("ask", "yes", "no"):
+            with contextlib.suppress(TelegramError):
+                await self.telegram.answer_button(query.get("id"), t["nothing_gone"])
+            return False
+        if answer == "no":
+            with contextlib.suppress(TelegramError):
+                await self.telegram.answer_button(query.get("id"), t["clean_kept"])
+            try:
+                await self.telegram.delete_messages(chat_id, [asked])
+            except TelegramError:
+                with contextlib.suppress(TelegramError):
+                    await self.telegram.remove_button(chat_id, asked)
+            return False
+        if self._cleaning(chat_id):
+            with contextlib.suppress(TelegramError):
+                await self.telegram.answer_button(query.get("id"), t["cleaning_already"])
+            if answer == "yes":
+                with contextlib.suppress(TelegramError):
+                    await self.telegram.remove_button(chat_id, asked)
+            return False
+        found = self.memory.gone(chat_id)
+        if answer == "ask":
+            with contextlib.suppress(TelegramError):
+                await self.telegram.answer_button(query.get("id"), t["clean_counted"](len(found)) if found
+                                                  else t["nothing_gone"])
+            if found and entry.reply_message_id is None:  # non due volte, dopo un arresto
+                reply_id = await self.telegram.send_message(
+                    chat_id, f"{hello}, {t['clean_ask'](len(found))}", reply_to=asked,
+                    buttons=((t["clean_yes"], "clean:yes"), (t["clean_no"], "clean:no")))
+                self.journal.set_reply(entry.update_id, reply_id)
+            return False
+        with self.journal.transaction():  # ciò che si ricontrolla e chi lo aspetta, insieme
+            ids = [i.id for i in found if self.memory.read_again(i.id, chat_id, gone=True)]
+            if ids:
+                self.journal.set_interpretation(entry.update_id, {"cleaning": {"chat": chat_id, "asked": asked,
+                                                                               "ids": ids}})
+        with contextlib.suppress(TelegramError):
+            await self.telegram.answer_button(query.get("id"), t["cleaning"](len(ids)) if ids else t["nothing_gone"])
+        if not ids:
+            with contextlib.suppress(TelegramError):
+                await self.telegram.remove_button(chat_id, asked)
+            return False
+        log.info("pulizia: %d fonti sparite da ricontrollare, come chiesto dall'utente", len(ids))
+        with contextlib.suppress(TelegramError):
+            await self.telegram.edit_text(chat_id, asked, f"{hello}, {t['clean_started'](len(ids))}")
+        self.wake["reading"].set()
+        self.journal.hold(entry.update_id, CLEAN_POLL)
+        return True
+
+    async def _clean_up(self, entry, t, hello, work):
+        """Una pulizia in attesa: finché una rilettura manca si aspetta ancora; poi ciò che è ancora
+        sparito esce da coppermind (con l'esito annotato nella stessa transazione) e sazed lo dice."""
+        chat_id, result = work["chat"], work.get("result")
+        if result is None:
+            items = [i for i in map(self.memory.get, work["ids"]) if i is not None]
+            if any(i.extraction == "pending" for i in items):
+                self.journal.hold(entry.update_id, CLEAN_POLL)
+                return True
+            back = [i for i in items if i.extraction in ("complete", "partial")]
+            with self.journal.transaction():
+                left = self.memory.let_go(chat_id, work["ids"])
+                result = {"gone": len(left), "back": len(back),
+                          "unsure": sum(i.extraction == "failed" for i in items)}
+                self.journal.set_interpretation(entry.update_id, {"cleaning": {**work, "result": result}})
+            log.info("pulizia: %d fonti sparite tolte, %d rispondono di nuovo, %d non controllate",
+                     result["gone"], result["back"], result["unsure"])
+            for item in back:  # di nuovo leggibile: sul suo messaggio torna 👍
+                await self._react(item.chat_id, item.message_id, self.reactions.received)
+        await self.telegram.send_message(chat_id, f"{hello}, {t['clean_done'](**result)}", reply_to=work["asked"])
+        return False
 
     def _voice(self, entry):
         """I testi nella lingua di chi scrive, e il saluto con il suo nome preso da Telegram."""

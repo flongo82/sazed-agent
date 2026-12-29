@@ -1458,8 +1458,8 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
                          "🔁 Da riprovare: 2 (1 messaggio messo da parte, 1 fonte non letta per un problema passeggero)\n"
                          "⛔ Fonti non recuperabili: 1 (sparite, o in un formato che non so leggere)")
         balance = self.telegram.ok_calls("sendMessage")[-1][1]
-        self.assertEqual([b["callback_data"] for b in balance["reply_markup"]["inline_keyboard"][0]],
-                         ["show:retry", "retry:all"])
+        self.assertEqual([[b["callback_data"] for b in row] for row in balance["reply_markup"]["inline_keyboard"]],
+                         [["show:retry", "retry:all"], ["clean:ask"]])  # sotto, la pulizia delle fonti sparite
         notice = 9000 + len(self.telegram.ok_calls("sendMessage")) - 1
         # Mostrameli: una risposta a ciascuno, con il suo Riprova
         self.record(p, tap(5, "show:retry", notice))
@@ -1481,7 +1481,126 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: self.state(7) == "done")
         self.assertEqual(self.replies()[-1], "Ciao Ada, finora mi hai mandato 3 messaggi.\n✅ Elaborati: 3\n"
                          "🔁 Niente da riprovare\n⛔ Fonti non recuperabili: 1 (sparite, o in un formato che non so leggere)")
-        self.assertNotIn("reply_markup", self.telegram.ok_calls("sendMessage")[-1][1])
+        self.assertEqual([[b["callback_data"] for b in row] for row in
+                          self.telegram.ok_calls("sendMessage")[-1][1]["reply_markup"]["inline_keyboard"]],
+                         [["clean:ask"]])  # nulla da riprovare: resta solo la fonte sparita da togliere
+
+    # --- la pulizia delle fonti sparite ---
+
+    def sent(self):
+        return [prm for _, prm in self.telegram.ok_calls("sendMessage")]
+
+    def last_id(self):
+        """Il numero dell'ultimo messaggio mandato da sazed."""
+        return 9000 + len(self.sent()) - 1
+
+    async def test_sources_that_are_gone_leave_the_memory_after_a_last_check(self):
+        for page, status in (("via", 410), ("torna", 410), ("mia", 410), ("chiusa", 403), ("importata", 410)):
+            self.web.route(f"https://example.com/{page}", status)
+        self.memory.save(42, -5, 1_700_000_000, [Draft("link", url="https://example.com/importata")])
+        p = await self.start(self.processor(reads=True))
+        for n, text in enumerate(("https://example.com/via", "https://example.com/torna",
+                                  "la torta di zia https://example.com/mia", "https://example.com/chiusa"), 1):
+            self.record(p, update(n, text))
+        await self.until(lambda: len(self.items()) == 5 and all(i.extraction != "pending" for i in self.items())
+                         and len(self.replies()) == 3)  # due parole per i tre link senza parole che non si leggono
+        self.record(p, update(5, "/bilancio"))
+        await self.until(lambda: self.state(5) == "done")
+        balance = self.sent()[-1]
+        self.assertIn("⛔ Fonti non recuperabili: 4", balance["text"])  # tre sparite e una che non si lascia leggere
+        self.assertEqual([[b["callback_data"] for b in row] for row in balance["reply_markup"]["inline_keyboard"]],
+                         [["clean:ask"]])
+        notice = self.last_id()
+        self.record(p, tap(6, "clean:ask", notice))
+        await self.until(lambda: self.state(6) == "done")
+        question = self.sent()[-1]
+        self.assertEqual(question["text"], "Ciao Ada, 3 fonti risultano sparite e non hanno parole tue. Le ricontrollo "
+                         "un'ultima volta e tolgo dalla memoria quelle che non rispondono più?")
+        self.assertEqual(question["reply_parameters"]["message_id"], notice)
+        self.assertEqual([(b["text"], b["callback_data"]) for b in question["reply_markup"]["inline_keyboard"][0]],
+                         [("Sì, procedi", "clean:yes"), ("No, lasciale", "clean:no")])
+        asked, messages, reactions = self.last_id(), len(self.sent()), len(self.reactions())
+        self.web.page("https://example.com/torna", ARTICLE)  # una, intanto, è tornata
+        self.web.slow("https://example.com/via", 0.5)  # e una ci mette un po' a rispondere: la pulizia la aspetta
+        with mock.patch.object(lanes, "CLEAN_POLL", 0.05):
+            self.record(p, tap(7, "clean:yes", asked))
+            await self.until(lambda: self.state(7) == "done")
+        self.assertEqual(sorted(i.url.rsplit("/", 1)[1] for i in self.items()), ["chiusa", "mia", "torna"])
+        back = [i for i in self.items() if i.url.endswith("/torna")][0]
+        self.assertEqual(back.extraction, "complete")
+        self.assertIn("Torta di mele", back.title)
+        report = self.sent()[-1]
+        self.assertEqual(report["text"], "Ciao Ada, fatto: 2 fonti sparite sono uscite dalla memoria. "
+                         "Una risponde di nuovo e resta.")
+        self.assertEqual(report["reply_parameters"]["message_id"], asked)
+        self.assertEqual(len(self.sent()), messages + 1)  # il resoconto e basta: un ricontrollo non avvisa di nuovo
+        self.assertEqual(self.reactions()[reactions:], ["👍"])  # né rimette 🤷: solo 👍 su ciò che è tornato
+        self.assertEqual(self.reactions(20)[-1], "👍")
+        self.assertEqual([prm["text"] for _, prm in self.telegram.ok_calls("answerCallbackQuery")],
+                         ["3 fonti sparite.", "Ne ricontrollo 3."])
+        edited = self.telegram.ok_calls("editMessageText")[-1][1]
+        self.assertEqual((edited["message_id"], edited["text"]),
+                         (asked, "Ciao Ada, ricontrollo 3 fonti sparite: ti dico com'è andata."))
+        self.record(p, update(8, "/bilancio"))  # ciò che c'è ma non si lascia leggere resta, senza più il pulsante
+        await self.until(lambda: self.state(8) == "done")
+        self.assertIn("⛔ Fonti non recuperabili: 1", self.sent()[-1]["text"])
+        self.assertNotIn("reply_markup", self.sent()[-1])
+
+    async def test_sources_that_are_gone_stay_if_the_user_says_no(self):
+        self.web.route("https://example.com/via", 410)
+        p = await self.start(self.processor(reads=True))
+        self.record(p, update(1, "https://example.com/via"))
+        await self.until(lambda: self.replies() and self.items()[0].extraction == "unavailable")
+        self.record(p, tap(2, "clean:ask", 9999))
+        await self.until(lambda: self.state(2) == "done")
+        self.assertEqual(self.sent()[-1]["text"], "Ciao Ada, una fonte risulta sparita e non ha parole tue. La "
+                         "ricontrollo un'ultima volta e, se non risponde più, la tolgo dalla memoria?")
+        asked = self.last_id()
+        self.record(p, tap(3, "clean:no", asked))
+        await self.until(lambda: self.state(3) == "done")
+        self.assertEqual(self.items()[0].extraction, "unavailable")  # resta dov'è, e non si rilegge
+        self.assertEqual(self.web.requests.count("https://example.com/via"), 1)
+        self.assertEqual(self.telegram.ok_calls("deleteMessages")[-1][1]["message_ids"], [asked])
+        self.assertEqual([prm["text"] for _, prm in self.telegram.ok_calls("answerCallbackQuery")],
+                         ["Una fonte sparita.", "Va bene, restano."])
+        self.record(p, tap(4, "clean:yes", 9998, chat=7))  # da un'altra chat non c'è nulla da togliere
+        await self.until(lambda: self.state(4) == "done")
+        self.assertEqual(self.telegram.ok_calls("answerCallbackQuery")[-1][1]["text"],
+                         "Non c'è nessuna fonte sparita da togliere.")
+        self.assertEqual(len(self.items()), 1)
+
+    async def test_a_cleanup_resumes_after_a_restart_and_keeps_what_could_not_be_checked(self):
+        self.web.route("https://example.com/via", 410)
+        self.web.route("https://example.com/giu", 410)
+        first, stop = self.processor(reads=True), asyncio.Event()
+        task = asyncio.create_task(first.run(stop))
+        for n, page in enumerate(("via", "giu"), 1):
+            self.record(first, update(n, f"https://example.com/{page}"))
+        await self.until(lambda: len(self.replies()) == 2 and all(i.extraction == "unavailable" for i in self.items()))
+        messages = len(self.sent())
+        self.web.route("https://example.com/giu", 503)  # al ricontrollo una non si lascia controllare
+        with mock.patch.object(lanes, "CLEAN_POLL", 600):  # la pulizia aspetta a lungo: intanto l'agente si ferma
+            self.record(first, tap(3, "clean:yes", 9999))
+            await self.until(lambda: self.journal.get(3).interpretation is not None)
+            self.record(first, tap(4, "clean:ask", 9999))  # chiesta di nuovo mentre è in corso
+            await self.until(lambda: self.state(4) == "done")
+            self.record(first, update(5, "/bilancio"))
+            await self.until(lambda: self.state(5) == "done")
+            stop.set()
+            await asyncio.wait_for(task, 10)
+        self.assertEqual(self.telegram.ok_calls("answerCallbackQuery")[-1][1]["text"], "Le sto già ricontrollando.")
+        self.assertNotIn("reply_markup", self.sent()[-1])  # e il bilancio non la offre una seconda volta
+        self.assertEqual(self.state(3), "received")  # il tocco aspetta ancora, nel registro
+        self.journal.hold(3, 0)  # il tempo passa
+        with mock.patch.object(lanes, "CLEAN_POLL", 0.05):
+            await self.start(self.processor(reads=True))
+            await self.until(lambda: self.state(3) == "done")
+            await asyncio.sleep(0.3)
+        self.assertEqual([(i.url.rsplit("/", 1)[1], i.extraction, i.retryable) for i in self.items()],
+                         [("giu", "failed", True)])
+        reports = [m["text"] for m in self.sent()[messages + 1:]]  # dopo il bilancio di prima
+        self.assertEqual(reports, ["Ciao Ada, fatto: una fonte sparita è uscita dalla memoria. "
+                                   "Una non si è lasciata controllare e resta."])  # una volta sola, e nessun altro avviso
 
     async def test_show_them_goes_further_back_a_page_at_a_time(self):
         for n in (1, 2, 3):

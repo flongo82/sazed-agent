@@ -39,6 +39,29 @@ MESSAGES = {
             f"⛔ Fonti non recuperabili: {lost} (sparite, o in un formato che non so leggere)" if lost else None)
             if line),
         "show_them": "Mostrameli",
+        "clean_gone": "Togli le sparite",
+        "clean_counted": lambda n: "Una fonte sparita." if n == 1 else f"{n} fonti sparite.",
+        "clean_ask": lambda n: (
+            "una fonte risulta sparita e non ha parole tue. La ricontrollo un'ultima volta e, se non risponde "
+            "più, la tolgo dalla memoria?" if n == 1 else
+            f"{n} fonti risultano sparite e non hanno parole tue. Le ricontrollo un'ultima volta e tolgo dalla "
+            "memoria quelle che non rispondono più?"),
+        "clean_yes": "Sì, procedi",
+        "clean_no": "No, lasciale",
+        "clean_kept": "Va bene, restano.",
+        "cleaning": lambda n: "La ricontrollo." if n == 1 else f"Ne ricontrollo {n}.",
+        "clean_started": lambda n: ("ricontrollo la fonte sparita: ti dico com'è andata." if n == 1 else
+                                    f"ricontrollo {n} fonti sparite: ti dico com'è andata."),
+        "cleaning_already": "Le sto già ricontrollando.",
+        "nothing_gone": "Non c'è nessuna fonte sparita da togliere.",
+        "clean_done": lambda gone, back, unsure: " ".join(part for part in (
+            "fatto: " + ("nessuna fonte è uscita dalla memoria." if not gone else
+                         "una fonte sparita è uscita dalla memoria." if gone == 1 else
+                         f"{gone} fonti sparite sono uscite dalla memoria."),
+            ("Una risponde di nuovo e resta." if back == 1 else f"{back} rispondono di nuovo e restano.")
+            if back else None,
+            ("Una non si è lasciata controllare e resta." if unsure == 1 else
+             f"{unsure} non si sono lasciate controllare e restano.") if unsure else None) if part),
         "retry_all": "Riprova tutti",
         "to_retry": "🔁 Questo è da riprovare.",
         "showing": lambda n: f"Te ne mostro {n}.",
@@ -98,6 +121,28 @@ MESSAGES = {
             f"⛔ Sources lost: {lost} (gone, or in a format I cannot read)" if lost else None)
             if line),
         "show_them": "Show them",
+        "clean_gone": "Remove the gone ones",
+        "clean_counted": lambda n: "One source gone." if n == 1 else f"{n} sources gone.",
+        "clean_ask": lambda n: (
+            "one source appears to be gone and has no words of yours. Shall I check it one last time and, if it "
+            "no longer answers, remove it from my memory?" if n == 1 else
+            f"{n} sources appear to be gone and have no words of yours. Shall I check them one last time and "
+            "remove from my memory those that no longer answer?"),
+        "clean_yes": "Yes, go ahead",
+        "clean_no": "No, leave them",
+        "clean_kept": "All right, they stay.",
+        "cleaning": lambda n: "Checking it again." if n == 1 else f"Checking {n} again.",
+        "clean_started": lambda n: ("I'm checking the source that is gone: I'll tell you how it went." if n == 1 else
+                                    f"I'm checking {n} sources that are gone: I'll tell you how it went."),
+        "cleaning_already": "I'm already checking them.",
+        "nothing_gone": "There is no source gone to remove.",
+        "clean_done": lambda gone, back, unsure: " ".join(part for part in (
+            "done: " + ("no source left my memory." if not gone else
+                        "one source that is gone left my memory." if gone == 1 else
+                        f"{gone} sources that are gone left my memory."),
+            ("One answers again and stays." if back == 1 else f"{back} answer again and stay.") if back else None,
+            ("One could not be checked and stays." if unsure == 1 else
+             f"{unsure} could not be checked and stay.") if unsure else None) if part),
         "retry_all": "Retry all",
         "to_retry": "🔁 This one is to retry.",
         "showing": lambda n: f"Showing {n}.",
