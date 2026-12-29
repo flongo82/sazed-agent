@@ -678,14 +678,16 @@ class Coppermind:
 
     def readings(self, chat_id):
         """Come sono andate le letture della chat: quante sono da riprovare (fallite per un problema
-        passeggero) e quante sono perse (fonte sparita, o illeggibile per sempre). Non conta un
-        elemento con le parole dell'utente: anche senza la sua fonte è custodito, e le parole
-        bastano a ritrovarlo."""
-        retry, lost = self.db.execute(
+        passeggero), quante fonti sono sparite (gone: i link che la pulizia può togliere) e quante
+        ci sono ancora ma non si lasciano leggere (unread: un accesso negato, un formato ignoto).
+        Non conta un elemento con le parole dell'utente: anche senza la sua fonte è custodito, e
+        le parole bastano a ritrovarlo."""
+        retry, gone, lost = self.db.execute(
             "SELECT COALESCE(SUM(extraction = 'failed' AND retryable), 0),"
+            " COALESCE(SUM(extraction = 'unavailable' AND source = 'link'), 0),"
             " COALESCE(SUM(extraction = 'unavailable' OR extraction = 'failed' AND NOT retryable), 0)"
             " FROM items WHERE chat_id = ? AND note IS NULL", (chat_id,)).fetchone()
-        return {"retry": retry, "lost": lost}
+        return {"retry": retry, "gone": gone, "unread": lost - gone}
 
     def gone(self, chat_id):
         """I link della chat la cui fonte è sparita e che non hanno parole dell'utente: ciò che si

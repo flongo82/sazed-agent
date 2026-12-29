@@ -299,10 +299,10 @@ class Retryable(Base):
         self.memory.read_failed(gone.id, "HTTP 410", (1, 1), final="unavailable")
         self.memory.read_failed(odd.id, "formato che non so leggere", (1, 1), final="failed")
         self.memory.read_done(fine.id, "complete")
-        self.assertEqual(self.memory.readings(42), {"retry": 1, "lost": 2})
+        self.assertEqual(self.memory.readings(42), {"retry": 1, "gone": 1, "unread": 1})  # sparita una, illeggibile l'altra
         self.assertEqual([i.id for i in self.memory.to_retry(42)], [down.id])
         self.assertTrue(self.memory.get(down.id).retryable)
-        self.assertEqual(self.memory.readings(7), {"retry": 0, "lost": 0})  # un'altra chat
+        self.assertEqual(self.memory.readings(7), {"retry": 0, "gone": 0, "unread": 0})  # un'altra chat
         self.memory.read_again(down.id, 42)
         self.assertFalse(self.memory.get(down.id).retryable)
         self.assertEqual(self.memory.to_retry(42), [])
@@ -320,6 +320,8 @@ class Retryable(Base):
             self.memory.read_failed(down.id, "HTTP 503", (1, 1))
         self.memory.comment(42, 20, day(2026, 11, 2), "la torta di zia", [mine.id])
         self.assertEqual([i.id for i in self.memory.gone(42)], [gone.id, brought.id])  # non il file, né ciò che ha parole
+        # il bilancio conta fra le sparite proprio quelle; il file e l'accesso negato fra ciò che non si legge
+        self.assertEqual(self.memory.readings(42), {"retry": 1, "gone": 2, "unread": 2})
         # un ultimo controllo: tornano da leggere, e solo quelli spariti
         self.assertFalse(self.memory.read_again(gone.id, 42))            # non è una lettura fallita
         self.assertFalse(self.memory.read_again(down.id, 42, gone=True))  # non è sparito
@@ -345,11 +347,11 @@ class Retryable(Base):
         for _ in range(3):
             self.memory.read_failed(blocked.id, "HTTP 429", (1, 1))
         self.memory.read_failed(gone.id, "HTTP 410", (1, 1), final="unavailable")
-        self.assertEqual(self.memory.readings(42), {"retry": 1, "lost": 1})
+        self.assertEqual(self.memory.readings(42), {"retry": 1, "gone": 1, "unread": 0})
         # Alla richiesta di due parole, l'utente risponde con il titolo dell'articolo.
         self.memory.comment(42, 20, day(2026, 11, 2), "Recensione di un e-reader tascabile", [blocked.id])
         self.memory.comment(42, 21, day(2026, 11, 2), "un vecchio articolo sul riso", [gone.id])
-        self.assertEqual(self.memory.readings(42), {"retry": 0, "lost": 0})
+        self.assertEqual(self.memory.readings(42), {"retry": 0, "gone": 0, "unread": 0})
         self.assertEqual(self.memory.to_retry(42), [])
         self.assertTrue(self.memory.get(blocked.id).retryable)  # la lettura resta quella che è stata
         # Parole tolte (il messaggio modificato non ne parla più): torna da riprovare.
@@ -602,7 +604,7 @@ class Versions(unittest.TestCase):
         as_version_4(journal.db)
         memory = Coppermind(journal.db, clock=lambda: 100.0)
         self.assertEqual(journal.db.execute("PRAGMA user_version").fetchone()[0], 8)
-        self.assertEqual(memory.readings(42), {"retry": 0, "lost": 1})  # di prima: non si sa, non si riprova
+        self.assertEqual(memory.readings(42), {"retry": 0, "gone": 0, "unread": 1})  # di prima: non si sa, non si riprova
 
     def test_a_catalogue_of_version_5_learns_mentions_and_never_reuses_numbers(self):
         journal = Journal(self.dir / "coppermind.db")

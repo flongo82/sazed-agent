@@ -31,13 +31,14 @@ MESSAGES = {
         "nothing_to_retry": "Non c'è più nulla da riprovare.",
         "imported_to_retry": "Quelli da riprovare vengono da un'importazione: in chat non hanno un messaggio "
                              "da mostrare. «Riprova tutti» vale anche per loro.",
-        "balance": lambda sent, done, working, set_aside, sources, lost: "\n".join(line for line in (
+        "balance": lambda sent, done, working, set_aside, sources, gone, unread: "\n".join(line for line in (
             f"finora mi hai mandato {sent} {'messaggio' if sent == 1 else 'messaggi'}.",
             f"✅ Elaborati: {done}",
             f"⏳ In lavorazione: {working}" if working else None,
             _it_retry(set_aside, sources) if set_aside + sources else "🔁 Niente da riprovare",
-            f"⛔ Fonti non recuperabili: {lost} (sparite, o in un formato che non so leggere)" if lost else None)
-            if line),
+            f"⛔ Fonti sparite: {gone} (non esistono più)" if gone else None,
+            f"🔒 Fonti che non so leggere: {unread} (esistono ancora: accesso negato, o un formato che non conosco)"
+            if unread else None) if line),
         "show_them": "Mostrameli",
         "clean_gone": "Togli le sparite",
         "clean_counted": lambda n: "Una fonte sparita." if n == 1 else f"{n} fonti sparite.",
@@ -68,6 +69,18 @@ MESSAGES = {
         "older": lambda n: "Ce n'è un altro, più indietro." if n == 1 else f"Ce ne sono altri {n}, più indietro.",
         "further_back": "Più indietro",
         "retrying_many": lambda n: "Riprovo." if n == 1 else f"Ne riprovo {n}.",
+        "retrying_imported": lambda n: ("riprovo l'elemento importato: ti dico com'è andata." if n == 1 else
+                                        f"riprovo {n} elementi importati: ti dico com'è andata."),
+        "retried_imported": lambda read, again, lost: (
+            "ho riprovato l'elemento importato: " + ("ora si legge." if read else "la fonte non risponde ancora, "
+                                                     "resta da riprovare." if again else "la fonte non si recupera.")
+            if read + again + lost == 1 else
+            f"ho riprovato i {read + again + lost} elementi importati: " + ", ".join(part for part in (
+                ("uno ora si legge" if read == 1 else f"{read} ora si leggono") if read else None,
+                ("uno non risponde ancora e resta da riprovare" if again == 1 else
+                 f"{again} non rispondono ancora e restano da riprovare") if again else None,
+                ("uno non si recupera" if lost == 1 else f"{lost} non si recuperano") if lost else None) if part)
+            + "."),
         "balance_command": "bilancio",
         "balance_description": "Quanti messaggi ho elaborato, quanti sono da riprovare",
         "forget_command": "dimentica",
@@ -113,13 +126,14 @@ MESSAGES = {
         "nothing_to_retry": "There is nothing left to retry.",
         "imported_to_retry": "Those to retry come from an import: they have no message to show in the chat. "
                              "“Retry all” works for them too.",
-        "balance": lambda sent, done, working, set_aside, sources, lost: "\n".join(line for line in (
+        "balance": lambda sent, done, working, set_aside, sources, gone, unread: "\n".join(line for line in (
             f"so far you have sent me {sent} {'message' if sent == 1 else 'messages'}.",
             f"✅ Processed: {done}",
             f"⏳ In progress: {working}" if working else None,
             _en_retry(set_aside, sources) if set_aside + sources else "🔁 Nothing to retry",
-            f"⛔ Sources lost: {lost} (gone, or in a format I cannot read)" if lost else None)
-            if line),
+            f"⛔ Sources gone: {gone} (they no longer exist)" if gone else None,
+            f"🔒 Sources I cannot read: {unread} (they still exist: access denied, or a format I don't know)"
+            if unread else None) if line),
         "show_them": "Show them",
         "clean_gone": "Remove the gone ones",
         "clean_counted": lambda n: "One source gone." if n == 1 else f"{n} sources gone.",
@@ -149,6 +163,18 @@ MESSAGES = {
         "older": lambda n: "There is one more, further back." if n == 1 else f"There are {n} more, further back.",
         "further_back": "Further back",
         "retrying_many": lambda n: "Trying again." if n == 1 else f"Trying {n} again.",
+        "retrying_imported": lambda n: ("I'm retrying the imported item: I'll tell you how it went." if n == 1 else
+                                        f"I'm retrying {n} imported items: I'll tell you how it went."),
+        "retried_imported": lambda read, again, lost: (
+            "I retried the imported item: " + ("it can be read now." if read else "its source still doesn't answer, "
+                                               "it stays to retry." if again else "its source cannot be recovered.")
+            if read + again + lost == 1 else
+            f"I retried the {read + again + lost} imported items: " + ", ".join(part for part in (
+                ("one can be read now" if read == 1 else f"{read} can be read now") if read else None,
+                ("one still doesn't answer and stays to retry" if again == 1 else
+                 f"{again} still don't answer and stay to retry") if again else None,
+                ("one cannot be recovered" if lost == 1 else f"{lost} cannot be recovered") if lost else None)
+                if part) + "."),
         "balance_command": "balance",
         "balance_description": "How many messages I processed, how many to retry",
         "forget_command": "forget",

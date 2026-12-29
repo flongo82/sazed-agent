@@ -175,7 +175,10 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
   `callback_query` e va nella corsia dei comandi; vale solo dalla stessa chat. Un elemento in
   errore non blocca gli altri.
 - `/bilancio` conta i messaggi dell'utente nel registro (l'ultima versione di ciascuno, comandi
-  esclusi) e le letture in coppermind (`retryable`: fallite per un problema passeggero). Un
+  esclusi) e le letture in coppermind (`retryable`: fallite per un problema passeggero). Le fonti
+  perse stanno su due righe (`readings`): le sparite (`gone`, proprio i link che la pulizia può
+  togliere) e quelle che esistono ancora ma non si lasciano leggere (`unread`: accesso negato,
+  formato ignoto), che restano e non hanno un pulsante. Un
   elemento con le parole dell'utente (`note`) non conta né fra le letture da riprovare né fra
   le fonti perse, e Mostrameli e Riprova tutti lo saltano: anche senza la fonte è custodito,
   come per l'avviso che chiede due parole. Il Riprova sotto quell'avviso invece vale. I suoi
@@ -186,7 +189,7 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
   (`Coppermind.gone`: mai i file, che restano in chat, né ciò che esiste ma non si lascia leggere,
   né ciò che ha una nota). sazed dice quanti sono e chiede conferma (`clean:yes|no`). Con il Sì
   tornano da leggere per un ultimo controllo (`read_again(..., gone=True)`) e il tocco resta
-  aperto nel registro (`Journal.hold`, ogni `CLEAN_POLL` secondi) con ciò che ha chiesto annotato
+  aperto nel registro (`Journal.hold`, ogni `TAP_POLL` secondi) con ciò che ha chiesto annotato
   in `interpretation` (`cleaning`: chat, domanda, elementi, poi l'esito); la corsia di lettura li
   riguarda senza reazioni né avvisi (`_rechecked`), al passo degli importati se lo sono. Finite le
   riletture, ciò che è ancora sparito esce da coppermind (`let_go`, con l'esito nella stessa
@@ -225,7 +228,11 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
   quei riferimenti). Un elemento importato (`Item.imported`) non riceve reazioni né avvisi, nemmeno
   la richiesta di due parole; si legge dopo ciò che arriva dalla chat (`to_read`), uno ogni
   `IMPORT_PACE` secondi, salvo che una domanda lo aspetti; conta in `/bilancio`, Riprova tutti lo
-  prende e Mostrameli lo salta, dicendolo se non resta altro. Si descrive nella lingua dell'ultimo
+  prende e Mostrameli lo salta, dicendolo se non resta altro. Il silenzio vale per ciò che sazed fa
+  da sé: di un importato che l'utente fa riprovare dice sazed (`_retried`), subito che lo riprova
+  e, a letture finite, com'è andata, perché non c'è un messaggio su cui far tornare 👍 o 🤷; il
+  tocco resta aperto nel registro (`retrying` in `interpretation`, `Journal.hold`), come per la
+  pulizia. Si descrive nella lingua dell'ultimo
   messaggio della chat. I file non si importano (R6: l'archivio dei file è la chat). L'importazione
   gira ad agente fermo, con lo stesso blocco di `run`. Rifatta dopo una pulizia delle fonti
   sparite, riporta i link tolti, che si rileggono.

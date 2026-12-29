@@ -1456,7 +1456,7 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: self.state(4) == "done")
         self.assertEqual(self.replies()[-1], "Ciao Ada, finora mi hai mandato 3 messaggi.\n✅ Elaborati: 2\n"
                          "🔁 Da riprovare: 2 (1 messaggio messo da parte, 1 fonte non letta per un problema passeggero)\n"
-                         "⛔ Fonti non recuperabili: 1 (sparite, o in un formato che non so leggere)")
+                         "⛔ Fonti sparite: 1 (non esistono più)")
         balance = self.telegram.ok_calls("sendMessage")[-1][1]
         self.assertEqual([[b["callback_data"] for b in row] for row in balance["reply_markup"]["inline_keyboard"]],
                          [["show:retry", "retry:all"], ["clean:ask"]])  # sotto, la pulizia delle fonti sparite
@@ -1480,7 +1480,7 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
         self.record(p, update(7, "/bilancio"))
         await self.until(lambda: self.state(7) == "done")
         self.assertEqual(self.replies()[-1], "Ciao Ada, finora mi hai mandato 3 messaggi.\n✅ Elaborati: 3\n"
-                         "🔁 Niente da riprovare\n⛔ Fonti non recuperabili: 1 (sparite, o in un formato che non so leggere)")
+                         "🔁 Niente da riprovare\n⛔ Fonti sparite: 1 (non esistono più)")
         self.assertEqual([[b["callback_data"] for b in row] for row in
                           self.telegram.ok_calls("sendMessage")[-1][1]["reply_markup"]["inline_keyboard"]],
                          [["clean:ask"]])  # nulla da riprovare: resta solo la fonte sparita da togliere
@@ -1507,7 +1507,9 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
         self.record(p, update(5, "/bilancio"))
         await self.until(lambda: self.state(5) == "done")
         balance = self.sent()[-1]
-        self.assertIn("⛔ Fonti non recuperabili: 4", balance["text"])  # tre sparite e una che non si lascia leggere
+        self.assertTrue(balance["text"].endswith(  # le sparite, che si possono togliere, e ciò che c'è ma non si legge
+            "⛔ Fonti sparite: 3 (non esistono più)\n🔒 Fonti che non so leggere: 1 (esistono ancora: accesso negato, "
+            "o un formato che non conosco)"), balance["text"])
         self.assertEqual([[b["callback_data"] for b in row] for row in balance["reply_markup"]["inline_keyboard"]],
                          [["clean:ask"]])
         notice = self.last_id()
@@ -1522,7 +1524,7 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
         asked, messages, reactions = self.last_id(), len(self.sent()), len(self.reactions())
         self.web.page("https://example.com/torna", ARTICLE)  # una, intanto, è tornata
         self.web.slow("https://example.com/via", 0.5)  # e una ci mette un po' a rispondere: la pulizia la aspetta
-        with mock.patch.object(lanes, "CLEAN_POLL", 0.05):
+        with mock.patch.object(lanes, "TAP_POLL", 0.05):
             self.record(p, tap(7, "clean:yes", asked))
             await self.until(lambda: self.state(7) == "done")
         self.assertEqual(sorted(i.url.rsplit("/", 1)[1] for i in self.items()), ["chiusa", "mia", "torna"])
@@ -1543,7 +1545,9 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
                          (asked, "Ciao Ada, ricontrollo 3 fonti sparite: ti dico com'è andata."))
         self.record(p, update(8, "/bilancio"))  # ciò che c'è ma non si lascia leggere resta, senza più il pulsante
         await self.until(lambda: self.state(8) == "done")
-        self.assertIn("⛔ Fonti non recuperabili: 1", self.sent()[-1]["text"])
+        self.assertTrue(self.sent()[-1]["text"].endswith(
+            "🔁 Niente da riprovare\n🔒 Fonti che non so leggere: 1 (esistono ancora: accesso negato, o un formato "
+            "che non conosco)"), self.sent()[-1]["text"])  # di sparite non ce n'è più: la riga non c'è
         self.assertNotIn("reply_markup", self.sent()[-1])
 
     async def test_sources_that_are_gone_stay_if_the_user_says_no(self):
@@ -1579,7 +1583,7 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: len(self.replies()) == 2 and all(i.extraction == "unavailable" for i in self.items()))
         messages = len(self.sent())
         self.web.route("https://example.com/giu", 503)  # al ricontrollo una non si lascia controllare
-        with mock.patch.object(lanes, "CLEAN_POLL", 600):  # la pulizia aspetta a lungo: intanto l'agente si ferma
+        with mock.patch.object(lanes, "TAP_POLL", 600):  # la pulizia aspetta a lungo: intanto l'agente si ferma
             self.record(first, tap(3, "clean:yes", 9999))
             await self.until(lambda: self.journal.get(3).interpretation is not None)
             self.record(first, tap(4, "clean:ask", 9999))  # chiesta di nuovo mentre è in corso
@@ -1592,7 +1596,7 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("reply_markup", self.sent()[-1])  # e il bilancio non la offre una seconda volta
         self.assertEqual(self.state(3), "received")  # il tocco aspetta ancora, nel registro
         self.journal.hold(3, 0)  # il tempo passa
-        with mock.patch.object(lanes, "CLEAN_POLL", 0.05):
+        with mock.patch.object(lanes, "TAP_POLL", 0.05):
             await self.start(self.processor(reads=True))
             await self.until(lambda: self.state(3) == "done")
             await asyncio.sleep(0.3)
@@ -1636,15 +1640,60 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
         self.memory.save(42, -1, 1_700_000_000, [Draft("link", url="https://example.com/giu")])
         p = await self.start(self.processor(reads=True))
         await self.until(lambda: self.items()[0].retryable)
-        self.assertEqual(self.memory.readings(42), {"retry": 1, "lost": 0})  # nel bilancio c'è
+        self.assertEqual(self.memory.readings(42), {"retry": 1, "gone": 0, "unread": 0})  # nel bilancio c'è
         self.record(p, tap(1, "show:retry", 9999))
         await self.until(lambda: self.state(1) == "done")
         self.assertEqual(self.replies(), [])  # nessun messaggio da indicare
         self.assertIn("vengono da un'importazione", self.telegram.ok_calls("answerCallbackQuery")[0][1]["text"])
         self.web.page("https://example.com/giu", ARTICLE)  # il sito è tornato
-        self.record(p, tap(2, "retry:all", 9999))
-        await self.until(lambda: self.items()[0].extraction == "complete")
+        with mock.patch.object(lanes, "TAP_POLL", 0.05):
+            self.record(p, tap(2, "retry:all", 9999))
+            await self.until(lambda: self.state(2) == "done")
+        self.assertEqual(self.items()[0].extraction, "complete")
         self.assertEqual(self.reactions(), [])  # nessun 👍 su un messaggio che non c'è
+        # non c'è un messaggio che porti il segno: lo dice sazed, subito e a lettura finita
+        notice, report = self.sent()
+        self.assertEqual(notice["text"], "Ciao Ada, riprovo l'elemento importato: ti dico com'è andata.")
+        self.assertEqual(notice["reply_parameters"]["message_id"], 9999)  # in risposta al bilancio
+        self.assertEqual(report["text"], "Ciao Ada, ho riprovato l'elemento importato: ora si legge.")
+        self.assertEqual(report["reply_parameters"]["message_id"], 9000)  # in risposta al suo avviso
+        self.assertEqual(self.telegram.ok_calls("answerCallbackQuery")[-1][1]["text"], "Riprovo.")
+
+    async def test_a_retry_of_imported_items_says_how_each_went_and_resumes_after_a_restart(self):
+        for page in ("torna", "giu", "via", "chat"):
+            self.web.route(f"https://example.com/{page}", 503)
+        for n, page in enumerate(("torna", "giu", "via"), 1):
+            self.memory.save(42, -n, 1_700_000_000, [Draft("link", url=f"https://example.com/{page}")])
+        first, stop = self.processor(reads=True), asyncio.Event()
+        task = asyncio.create_task(first.run(stop))
+        self.record(first, update(1, "https://example.com/chat"))
+        await self.until(lambda: len(self.items()) == 4 and all(i.retryable for i in self.items()) and self.replies())
+        messages, reactions = len(self.sent()), len(self.reactions())
+        self.web.page("https://example.com/torna", ARTICLE)  # una torna, una è sparita, una non risponde ancora
+        self.web.route("https://example.com/via", 410)
+        self.web.page("https://example.com/chat", ARTICLE)
+        self.web.slow("https://example.com/giu", 0.3)
+        with mock.patch.object(lanes, "TAP_POLL", 600):  # il tocco aspetta a lungo: intanto l'agente si ferma
+            self.record(first, tap(2, "retry:all", 9999))
+            await self.until(lambda: len(self.sent()) == messages + 1 and self.journal.get(2).reply_message_id)
+            stop.set()
+            await asyncio.wait_for(task, 10)
+        self.assertEqual(self.telegram.ok_calls("answerCallbackQuery")[-1][1]["text"], "Ne riprovo 4.")
+        self.assertEqual(self.sent()[-1]["text"], "Ciao Ada, riprovo 3 elementi importati: ti dico com'è andata.")
+        self.assertEqual(self.reactions()[reactions:][:1], ["👍"])  # a ciò che viene dalla chat torna 👍, come sempre
+        self.assertEqual(self.state(2), "received")  # il tocco aspetta ancora, nel registro
+        self.journal.hold(2, 0)  # il tempo passa
+        with mock.patch.object(lanes, "TAP_POLL", 0.05):
+            await self.start(self.processor(reads=True))
+            await self.until(lambda: self.state(2) == "done")
+            await asyncio.sleep(0.3)
+        said = [m["text"] for m in self.sent()[messages:]]
+        self.assertEqual(said, ["Ciao Ada, riprovo 3 elementi importati: ti dico com'è andata.",  # una volta sola
+                                "Ciao Ada, ho riprovato i 3 elementi importati: uno ora si legge, uno non risponde "
+                                "ancora e resta da riprovare, uno non si recupera."])
+        self.assertEqual(self.sent()[-1]["reply_parameters"]["message_id"], 9000 + messages)
+        self.assertEqual(sorted((i.url.rsplit("/", 1)[1], i.extraction) for i in self.items()),
+                         [("chat", "complete"), ("giu", "failed"), ("torna", "complete"), ("via", "unavailable")])
 
     async def test_a_source_that_is_gone_offers_no_retry(self):
         self.web.route("https://example.com/via", 410)

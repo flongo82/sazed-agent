@@ -76,7 +76,7 @@ FORGET_WINDOW = 48 * 3600 - 300  # Telegram lascia cancellare per 48 ore: con un
 VIDEO_IF_NEEDED = ("instagram",)
 LISTEN_WAIT = 3600  # quanto un vocale aspetta la trascrizione, anche dietro un video lungo
 IMPORT_PACE = 20    # secondi fra due letture di elementi importati: tanti link insieme non sono una raffica
-CLEAN_POLL = 10     # ogni quanti secondi una pulizia guarda se le riletture che aspetta sono finite
+TAP_POLL = 10       # ogni quanti secondi un tocco che aspetta delle riletture guarda se sono finite
 # Ciò che si sa leggere, e con che cosa: i link con il lettore, le foto con Claude (che le
 # guarda), vocali, audio e video con chi ascolta (Whisper), i documenti con chi li sfoglia.
 LINKS, PICTURES, RECORDINGS = ("link",), ("photo",), ("voice", "audio", "video", "video_note")
@@ -921,7 +921,7 @@ class Processor:
             if balance:
                 counts, readings = self.journal.balance(entry.chat_id), self.memory.readings(entry.chat_id)
                 text = t["balance"](sum(counts.values()), counts["done"], sum(counts[s] for s in ACTIVE),
-                                    counts["failed"], readings["retry"], readings["lost"])
+                                    counts["failed"], readings["retry"], readings["gone"], readings["unread"])
                 if counts["failed"] + readings["retry"]:
                     buttons = ((t["show_them"], "show:retry"), (t["retry_all"], "retry:all"))
                 if self.memory.gone(entry.chat_id) and not self._cleaning(entry.chat_id):
@@ -939,7 +939,9 @@ class Processor:
         """Il tocco di un pulsante, solo dalla stessa chat. Riprova: il messaggio messo da parte (o
         la lettura fallita) riparte da capo, e 👍 torna sul messaggio; Riprova tutti: lo stesso per
         tutti quelli da riprovare. Si risponde subito al tocco e il pulsante sparisce, così un
-        secondo tocco non riprova due volte; un pulsante vecchio dice che non c'è più nulla.
+        secondo tocco non riprova due volte; un pulsante vecchio dice che non c'è più nulla. Un
+        elemento importato non ha un messaggio su cui far tornare 👍: di quelli dice sazed, e il
+        tocco resta in attesa (True) finché non sono riletti (_retried).
         Mostrameli: sazed risponde a ciascuno da riprovare, SHOW_MAX per volta, con il suo Riprova;
         Più indietro: i successivi, andando indietro nella chat."""
         query = entry.update["callback_query"]
@@ -966,16 +968,24 @@ class Processor:
                 with contextlib.suppress(TelegramError):  # Più indietro serve una volta sola
                     await self.telegram.remove_button(chat_id, message["message_id"])
             return
+        work = (entry.interpretation or {}).get("retrying")
+        if work is not None:  # un Riprova che aspetta le riletture degli importati
+            return await self._retried(entry, query, t, work)
         again = []  # i messaggi (o gli elementi) di nuovo da elaborare
         kind, _, ref = data.removeprefix("retry:").partition(":")
-        if data == "retry:all" and chat_id is not None:
-            again = [e for e in self.journal.set_aside(chat_id) if self.journal.reopen(e.update_id, chat_id)]
-            again += [i for i in self.memory.to_retry(chat_id) if self.memory.read_again(i.id, chat_id)]
-        elif data.startswith("retry:") and ref.isdigit():
-            if kind == "message" and self.journal.reopen(int(ref), chat_id):
-                again = [self.journal.get(int(ref))]
-            elif kind == "item" and self.memory.read_again(int(ref), chat_id):
-                again = [self.memory.get(int(ref))]
+        with self.journal.transaction():  # ciò che riparte e chi ne aspetta l'esito, insieme
+            if data == "retry:all" and chat_id is not None:
+                again = [e for e in self.journal.set_aside(chat_id) if self.journal.reopen(e.update_id, chat_id)]
+                again += [i for i in self.memory.to_retry(chat_id) if self.memory.read_again(i.id, chat_id)]
+            elif data.startswith("retry:") and ref.isdigit():
+                if kind == "message" and self.journal.reopen(int(ref), chat_id):
+                    again = [self.journal.get(int(ref))]
+                elif kind == "item" and self.memory.read_again(int(ref), chat_id):
+                    again = [self.memory.get(int(ref))]
+            quiet = [i.id for i in again if getattr(i, "imported", False)]  # senza un messaggio che porti il segno
+            if quiet:
+                work = {"chat": chat_id, "asked": message.get("message_id"), "ids": quiet}
+                self.journal.set_interpretation(entry.update_id, {"retrying": work})
         for done in again:  # subito: la lettura ripresa può finire, anche con 🤷, mentre si risponde al pulsante
             await self._react(chat_id, done.message_id, self.reactions.received)
         with contextlib.suppress(TelegramError):
@@ -987,6 +997,33 @@ class Processor:
         if again:
             log.info("%d di nuovo da elaborare, come chiesto dall'utente", len(again))
             self.notify()
+        return work is not None and await self._retried(entry, query, t, work)
+
+    async def _retried(self, entry, query, t, work):
+        """Un Riprova che ha rimesso in lettura degli elementi importati. Si leggono in silenzio e
+        non hanno un messaggio nella chat: perciò sazed dice subito che li riprova, in risposta al
+        messaggio del pulsante, e a letture finite dice com'è andata (quanti ora si leggono, quanti
+        restano da riprovare, quanti non si recuperano). Finché una lettura manca il tocco resta in
+        attesa (True); ciò che aspetta è annotato nel registro, così dopo un arresto si riprende da
+        lì senza ripetere il primo avviso."""
+        hello = t["hello"]((query.get("from") or {}).get("first_name"))
+        chat_id, notice = work["chat"], entry.reply_message_id
+        if notice is None:
+            notice = await self.telegram.send_message(
+                chat_id, f"{hello}, {t['retrying_imported'](len(work['ids']))}", reply_to=work["asked"])
+            self.journal.set_reply(entry.update_id, notice)
+        items = [i for i in map(self.memory.get, work["ids"]) if i is not None]
+        if any(i.extraction == "pending" for i in items):
+            self.journal.hold(entry.update_id, TAP_POLL)
+            return True
+        if items:
+            read = sum(i.extraction in ("complete", "partial") for i in items)
+            again = sum(i.extraction == "failed" and i.retryable for i in items)
+            log.info("riprova degli importati: %d ora letti, %d ancora da riprovare, %d non recuperabili",
+                     read, again, len(items) - read - again)
+            await self.telegram.send_message(
+                chat_id, f"{hello}, {t['retried_imported'](read, again, len(items) - read - again)}", reply_to=notice)
+        return False
 
     async def _show_retry(self, chat_id, t, before=None):
         """Risponde a ciascun messaggio da riprovare (messo da parte, o con una fonte non letta per
@@ -1180,7 +1217,7 @@ class Processor:
         with contextlib.suppress(TelegramError):
             await self.telegram.edit_text(chat_id, asked, f"{hello}, {t['clean_started'](len(ids))}")
         self.wake["reading"].set()
-        self.journal.hold(entry.update_id, CLEAN_POLL)
+        self.journal.hold(entry.update_id, TAP_POLL)
         return True
 
     async def _clean_up(self, entry, t, hello, work):
@@ -1190,7 +1227,7 @@ class Processor:
         if result is None:
             items = [i for i in map(self.memory.get, work["ids"]) if i is not None]
             if any(i.extraction == "pending" for i in items):
-                self.journal.hold(entry.update_id, CLEAN_POLL)
+                self.journal.hold(entry.update_id, TAP_POLL)
                 return True
             back = [i for i in items if i.extraction in ("complete", "partial")]
             with self.journal.transaction():

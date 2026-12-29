@@ -63,9 +63,10 @@ read gets 🤷 on its message. When
 sazed cannot tell what something is about, and you wrote nothing with it, it says so and asks you
 for a few words: they are kept with it. A message set aside after its attempts, or a source that
 could not be read because of a passing problem, comes with a Retry button that starts it over.
-`/bilancio` (`/balance`) counts the messages you sent, those processed, those to retry and the
-sources that cannot be recovered (a source you described in your own words is kept, and counts
-in neither); with something to retry, it offers Retry all, and Show them,
+`/bilancio` (`/balance`) counts the messages you sent, those processed, those to retry, the
+sources that are gone and, apart, those that still exist but cannot be read (access denied, or a
+format sazed does not know); a source you described in your own words is kept, and counts in
+none of these. With something to retry, it offers Retry all, and Show them,
 which replies to each with its own Retry button, ten at a time from the most recent: tap the
 quote and the chat jumps to the message.
 
@@ -112,7 +113,8 @@ chat: no reactions, no notices, no request for two words, also for links that ar
 which stay in the catalogue as sources no longer available. The agent reads what was brought
 in after whatever arrives from the chat, one item every twenty seconds, with sites spread along
 the queue so that none is asked many times in a row. `/balance` counts them; "Retry all" takes
-them too, while "Show me" has no message to point at. Files are not imported: the archive of
+them too, while "Show them" has no message to point at: with no message to carry a sign, sazed
+says that it is retrying them and, once they are read, how it went. Files are not imported: the archive of
 files is the Telegram chat, so send those there. Running the import again adds nothing (a longer
 export of the same chat adds only what is new; links removed since as gone come back, to be read
 again), `--dry-run` only counts, and `--remove` takes
