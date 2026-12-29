@@ -75,6 +75,7 @@ FORGET_WINDOW = 48 * 3600 - 300  # Telegram lascia cancellare per 48 ore: con un
 # Instagram limita chi ne fa troppe senza account.
 VIDEO_IF_NEEDED = ("instagram",)
 LISTEN_WAIT = 3600  # quanto un vocale aspetta la trascrizione, anche dietro un video lungo
+IMPORT_PACE = 20    # secondi fra due letture di elementi importati: tanti link insieme non sono una raffica
 # Ciò che si sa leggere, e con che cosa: i link con il lettore, le foto con Claude (che le
 # guarda), vocali, audio e video con chi ascolta (Whisper), i documenti con chi li sfoglia.
 LINKS, PICTURES, RECORDINGS = ("link",), ("photo",), ("voice", "audio", "video", "video_note")
@@ -145,7 +146,7 @@ class Processor:
                  typing_interval=4.0, idle_wait=60.0, config_pause=60.0, clock=time.time, memory=None,
                  claude=None, reader=None, read_wait=READ_WAIT, listener=None, videos=None,
                  listen_wait=LISTEN_WAIT, documents=None, lookup=None, big_files=None, meanings=None,
-                 places=None):
+                 places=None, import_pace=IMPORT_PACE):
         self.journal, self.telegram = journal, telegram
         telegram.on_sent = self._sent  # le risposte a un messaggio, per toglierle con lui se si dimentica
         self.memory = memory or Coppermind(journal.db, clock)  # nello stesso database del registro
@@ -167,6 +168,7 @@ class Processor:
         self.wake = {lane: asyncio.Event() for lane in ("commands", "intake", "answers", "reading", "meaning",
                                                          "places")}
         self.watched = set()  # i reel di cui, nella lettura in corso, il video è già arrivato
+        self.import_pace, self._import_at = import_pace, 0.0  # quando si può leggere il prossimo importato
 
     def _sent(self, chat_id, message_id, reply_to):
         """Un messaggio di sazed in risposta a uno dell'utente: si annota, per toglierlo dalla chat con
@@ -577,11 +579,18 @@ class Processor:
     async def _reading(self, stop):
         while not stop.is_set():
             self.wake["reading"].clear()
-            item = self.memory.to_read(self.readable, first=self._awaited())
-            if item is not None:
-                await self._read(item)
-            else:
+            awaited = self._awaited()
+            item = self.memory.to_read(self.readable, first=awaited)
+            if item is None:
                 await self._sleep("reading", stop, self.memory.next_reading(self.readable))
+            elif item.imported and item.id not in awaited and self.clock() < self._import_at:
+                # nulla dalla chat da leggere, e l'ultimo importato è appena stato letto: si aspetta il
+                # passo; un messaggio che arriva intanto sveglia la corsia e passa avanti
+                await self._sleep("reading", stop, self._import_at)
+            else:
+                await self._read(item)
+                if item.imported:
+                    self._import_at = self.clock() + self.import_pace
 
     def _awaited(self):
         """Gli elementi che qualcuno aspetta, da leggere per primi: i vocali di cui si attendono
@@ -885,6 +894,8 @@ class Processor:
 
     def _item_language(self, item):
         entry = self.journal.of_message(item.chat_id, item.message_id)
+        if entry is None and item.imported:  # non ha un messaggio in chat: vale l'ultimo che l'utente ha mandato
+            entry = next(iter(self.journal.recent(item.chat_id, float("inf"), 0, 1)), None)
         return self._language(entry.update if entry else {})
 
     # --- comandi, errori, voce ---
@@ -940,9 +951,10 @@ class Processor:
             shown = 0
             if chat_id is not None and (before is not None or not cursor):
                 shown = await self._show_retry(chat_id, t, before)
+            imported = 0 if shown or chat_id is None else sum(i.imported for i in self.memory.to_retry(chat_id))
             with contextlib.suppress(TelegramError):
-                await self.telegram.answer_button(query.get("id"),
-                                                  t["showing"](shown) if shown else t["nothing_to_retry"])
+                await self.telegram.answer_button(query.get("id"), t["showing"](shown) if shown else
+                                                  t["imported_to_retry"] if imported else t["nothing_to_retry"])
             if cursor and chat_id is not None and message.get("message_id") is not None:
                 with contextlib.suppress(TelegramError):  # Più indietro serve una volta sola
                     await self.telegram.remove_button(chat_id, message["message_id"])
@@ -977,7 +989,8 @@ class Processor:
         segno nella chat, non una posizione, così nessuno salta né si ripete se intanto altri
         vengono riprovati. Quanti ne ha indicati."""
         pending = [(e.message_id, "message", e.update_id) for e in self.journal.set_aside(chat_id)]
-        pending += [(i.message_id, "item", i.id) for i in self.memory.to_retry(chat_id) if i.message_id is not None]
+        pending += [(i.message_id, "item", i.id) for i in self.memory.to_retry(chat_id)
+                    if i.message_id is not None and not i.imported]  # un importato non ha un messaggio da indicare
         pending = [p for p in sorted(pending, reverse=True) if before is None or p < before]
         page, rest = pending[:SHOW_MAX], len(pending) - SHOW_MAX
         shown = 0
@@ -1093,7 +1106,7 @@ class Processor:
         return t, t["hello"](sender.get("first_name"))
 
     async def _react(self, chat_id, message_id, emoji):
-        if chat_id is None or message_id is None:
+        if chat_id is None or message_id is None or message_id < 0:  # negativo: importato, non è in chat
             return
         try:
             await self.telegram.set_reaction(chat_id, message_id, emoji)

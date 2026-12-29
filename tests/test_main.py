@@ -12,6 +12,8 @@ from pathlib import Path
 from unittest import mock
 
 from sazed_agent.__main__ import AlreadyRunning, LanesStopped, main, serve, single_instance
+from sazed_agent.coppermind import Coppermind
+from sazed_agent.journal import Journal
 from sazed_agent.lanes import Processor
 from sazed_agent.link import Replaced, Unreachable
 
@@ -90,6 +92,57 @@ class Check(unittest.TestCase):
         code, out, err = self.run_check()
         self.assertEqual(code, 1)
         self.assertIn("bot_token non esiste", err)
+
+    def bring(self, *options, text=None):
+        export = self.dir / "chat.txt"
+        export.write_text(text or "02/03/21, 17:20 - Ada: https://example.com/a\n"
+                                  "03/03/21, 09:00 - Ada: comprare il riso\n", encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["--config", str(self.dir / "config.toml"), "import-whatsapp", str(export), *options])
+        return code, out.getvalue(), err.getvalue()
+
+    def kept(self):
+        journal = Journal(self.dir / "data" / "coppermind.db")
+        try:
+            return [(i.url or i.note, i.chat_id, i.message_id < 0) for i in Coppermind(journal.db).search(limit=20).items]
+        finally:
+            journal.close()
+
+    def test_a_whatsapp_export_is_brought_in_tried_first_and_taken_back(self):
+        code, out, err = self.bring("--chat", "42", "--dry-run")
+        self.assertEqual((code, self.kept()), (0, []))
+        self.assertIn("Prova, nulla di scritto. Chat dal 02/03/2021 al 03/03/2021: 2 messaggi da tenere.", out)
+        code, out, err = self.bring("--chat", "42")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Elementi nuovi: 2 (di cui note: 1); già in coppermind: 0.", out)
+        self.assertEqual(sorted(self.kept()), [("comprare il riso", 42, True), ("https://example.com/a", 42, True)])
+        self.assertIn("Elementi nuovi: 0 (di cui note: 0); già in coppermind: 2.", self.bring("--chat", "42")[1])
+        code, out, _ = self.bring("--chat", "42", "--remove")
+        self.assertEqual((code, self.kept()), (0, []))
+        self.assertIn("Tolti da coppermind 2 elementi", out)
+
+    def test_an_import_asks_whose_messages_and_which_chat_when_it_cannot_tell(self):
+        code, _, err = self.bring()  # il registro è vuoto: non si sa di chi sia la chat di Telegram
+        self.assertEqual(code, 1)
+        self.assertIn("--chat", err)
+        two = "02/03/21, 17:20 - Ada: https://example.com/a\n02/03/21, 17:21 - Bo: https://example.com/b\n"
+        code, _, err = self.bring("--chat", "42", text=two)
+        self.assertEqual((code, self.kept()), (1, []))
+        self.assertIn("'Ada' (1), 'Bo' (1)", err)
+        self.assertEqual(self.bring("--chat", "42", "--sender", "Bo", text=two)[0], 0)
+        self.assertEqual(self.kept(), [("https://example.com/b", 42, True)])
+        self.assertEqual(self.bring("--chat", "42", "--all-senders", text=two)[0], 0)
+        self.assertEqual(len(self.kept()), 2)
+        code, _, err = self.bring("--chat", "42", text="una lista della spesa\n")
+        self.assertEqual(code, 1)
+        self.assertIn("non sembra una chat esportata", err)
+
+    def test_an_import_waits_for_the_agent_to_be_stopped(self):
+        with single_instance(self.dir / "data" / "agent.lock"):
+            code, _, err = self.bring("--chat", "42")
+        self.assertEqual(code, 1)
+        self.assertIn("Già in esecuzione", err)
 
 
 class SingleInstance(unittest.TestCase):

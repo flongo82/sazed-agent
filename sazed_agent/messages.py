@@ -29,6 +29,8 @@ MESSAGES = {
         "retry": "Riprova",
         "retrying": "Riprovo.",
         "nothing_to_retry": "Non c'è più nulla da riprovare.",
+        "imported_to_retry": "Quelli da riprovare vengono da un'importazione: in chat non hanno un messaggio "
+                             "da mostrare. «Riprova tutti» vale anche per loro.",
         "balance": lambda sent, done, working, set_aside, sources, lost: "\n".join(line for line in (
             f"finora mi hai mandato {sent} {'messaggio' if sent == 1 else 'messaggi'}.",
             f"✅ Elaborati: {done}",
@@ -86,6 +88,8 @@ MESSAGES = {
         "retry": "Retry",
         "retrying": "Trying again.",
         "nothing_to_retry": "There is nothing left to retry.",
+        "imported_to_retry": "Those to retry come from an import: they have no message to show in the chat. "
+                             "“Retry all” works for them too.",
         "balance": lambda sent, done, working, set_aside, sources, lost: "\n".join(line for line in (
             f"so far you have sent me {sent} {'message' if sent == 1 else 'messages'}.",
             f"✅ Processed: {done}",

@@ -351,6 +351,16 @@ class Reading(Base):
         self.assertIsNone(self.memory.to_read([]))  # nulla si legge senza un lettore
         self.assertEqual(self.memory.to_read(["voice"]).source, "voice")
 
+    def test_what_was_imported_is_read_after_what_comes_from_the_chat(self):
+        old = self.save(-7, Draft("link", url="https://example.com/importato"))[0].item  # non è un messaggio della chat
+        self.now += 60
+        new = self.save(10, Draft("link", url="https://example.com/dalla-chat"))[0].item
+        self.assertEqual((old.imported, new.imported), (True, False))
+        self.assertEqual(self.memory.to_read(["link"]).id, new.id)  # anche se è arrivato dopo
+        self.assertEqual(self.memory.to_read(["link"], first=[old.id]).id, old.id)  # una domanda lo aspetta: prima lui
+        self.memory.read_done(new.id, "complete")
+        self.assertEqual(self.memory.to_read(["link"]).id, old.id)
+
     def test_a_short_link_moves_to_its_true_address_unless_taken(self):
         short = self.save(10, Draft("link", url="https://share.google/abc"))[0].item
         other = self.save(11, Draft("link", url="https://example.com/altro"))[0].item

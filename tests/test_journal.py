@@ -172,6 +172,15 @@ class JournalTest(unittest.TestCase):
         self.assertEqual(self.journal.get(1).state, "read")
         self.assertFalse(self.journal.db.in_transaction)
 
+    def test_the_chats_are_those_that_sent_something_to_keep(self):
+        self.assertEqual(self.journal.chats(), [])
+        self.journal.record(1, update(1, chat=42), "acquisition")
+        self.journal.record(2, update(2, chat=42), "acquisition")
+        self.journal.record(3, update(3, "/stato", chat=7), "commands")  # un comando non è qualcosa da custodire
+        self.assertEqual(self.journal.chats(), [42])
+        self.journal.record(4, update(4, chat=9), "acquisition")
+        self.assertEqual(self.journal.chats(), [9, 42])
+
     def test_the_thread_is_the_recent_messages_of_the_chat_closest_first(self):
         for n, (chat, at) in enumerate([(42, 100.0), (42, 900.0), (7, 950.0), (42, 990.0), (42, 1000.0)], 1):
             self.clock.now = at

@@ -198,6 +198,11 @@ class Journal:
             (chat_id, before, since, limit)).fetchall()
         return [_entry(r) for r in rows]
 
+    def chats(self):
+        """Le chat da cui sono arrivati messaggi da custodire: di norma una, quella dell'utente."""
+        return [r[0] for r in self.db.execute("SELECT DISTINCT chat_id FROM inbox WHERE lane = 'acquisition'"
+                                              " AND chat_id IS NOT NULL ORDER BY chat_id")]
+
     def of_message(self, chat_id, message_id):
         """L'ultimo ingresso di un messaggio (una modifica ne crea un altro), o None."""
         row = self.db.execute(

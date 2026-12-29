@@ -85,7 +85,11 @@ dai dati EXIF e dalle parole dell'utente, con Nominatim.
 - `sazed_agent/link.py`: connessione WebSocket con il Worker, ack, riconnessioni
 - `sazed_agent/telegram.py`: chiamate all'API dei bot, download dei file fino a 20 MB, ed errori
   (definitivi, da riprovare, di configurazione); il token non compare mai nei messaggi di errore
-- `sazed_agent/__main__.py`: `python3 -m sazed_agent check` e `run` (istanza unica per `data/`)
+- `sazed_agent/whatsapp.py`: l'esportazione di una chat di WhatsApp (zip o testo, Android e
+  iPhone): messaggi, link, parole, file allegati; `bring` li porta in coppermind con le date di
+  allora, `take_back` li toglie
+- `sazed_agent/__main__.py`: `python3 -m sazed_agent check`, `run` e `import-whatsapp` (istanza
+  unica per `data/`)
 - `tests/`: test con `unittest`, senza rete; `fake_worker.py` e `fake_telegram.py` sono un
   finto sazed-bot e un finto Telegram, `fake_claude.py` una finta API di Claude, `test_flow.py`
   prova il giro completo, `fake_web.py` un finto web per il lettore (httpx.MockTransport),
@@ -123,6 +127,7 @@ scripts/run.sh                     # avvia l'agente a mano nel container (podman
 scripts/install-service.sh         # l'agente come servizio dell'utente (Quadlet): --remove, --print
 scripts/install-backup.sh          # copia giornaliera di coppermind in [backup] directory: --remove
 scripts/backup.py                  # una copia adesso e l'oblio nelle copie (sul computer)
+scripts/import-whatsapp.sh <zip>   # i link di una chat di WhatsApp in coppermind: --dry-run, --remove
 systemctl --user restart sazed-agent   # dopo scripts/build.sh, con il servizio
 journalctl --user -u sazed-agent -f    # i log del servizio
 scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente acceso)
@@ -200,6 +205,16 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
   Oltre le 48 ore Telegram non lascia cancellare: il messaggio resta in chat e la domanda
   diventa un avviso che lo dice. Senza risposta a un messaggio sazed spiega come si fa; un messaggio che
   non custodisce non ha nulla da dimenticare.
+- Importazioni (`import-whatsapp`, 29 dicembre 2026): ciò che arriva da fuori entra in coppermind
+  senza passare dalla chat né dal registro, con la data che aveva (`sent_at`) e un riferimento
+  negativo ricavato dal messaggio stesso (`Message.ref`; Telegram numera da 1), sotto la chat
+  dell'utente. Così rifare l'importazione non aggiunge nulla e `--remove` la toglie (`forget` su
+  quei riferimenti). Un elemento importato (`Item.imported`) non riceve reazioni né avvisi, nemmeno
+  la richiesta di due parole; si legge dopo ciò che arriva dalla chat (`to_read`), uno ogni
+  `IMPORT_PACE` secondi, salvo che una domanda lo aspetti; conta in `/bilancio`, Riprova tutti lo
+  prende e Mostrameli lo salta, dicendolo se non resta altro. Si descrive nella lingua dell'ultimo
+  messaggio della chat. I file non si importano (R6: l'archivio dei file è la chat). L'importazione
+  gira ad agente fermo, con lo stesso blocco di `run`.
 - Il codice salva, il modello interpreta: ingresso, link e file si custodiscono prima di
   chiamare Claude; Claude restituisce come dati strutturati a che cosa servono le parole e la
   descrizione di ciò che si è letto; il codice controlla (elementi solo fra quelli mostrati) e

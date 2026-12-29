@@ -96,6 +96,20 @@ photo's own data, or to nothing. Places are looked up in
 OpenStreetMap's Nominatim, at most once a second and never twice, so they get their town, region
 and country: "photos in Sicily", "near Catania" or "where was I on 12 August?" find them.
 
+**Takes in what you kept elsewhere.** If you used a WhatsApp chat as a place to save links,
+export it (chat menu → More → Export chat) and run `scripts/import-whatsapp.sh` on the zip or
+the text file: every link becomes an item dated when you sent it on WhatsApp, the words sent with
+it become its note, and a message of words alone becomes a note. Nothing appears in the Telegram
+chat: no reactions, no notices, no request for two words, also for links that are gone by now,
+which stay in the catalogue as sources no longer available. The agent reads what was brought
+in after whatever arrives from the chat, one item every twenty seconds, with sites spread along
+the queue so that none is asked many times in a row. `/balance` counts them; "Retry all" takes
+them too, while "Show me" has no message to point at. Files are not imported: the archive of
+files is the Telegram chat, so send those there. Running the import again adds nothing (a longer
+export of the same chat adds only what is new), `--dry-run` only counts, and `--remove` takes
+back what an import brought. Android and iPhone exports are read, with day-first or month-first
+dates; the times are those of the phone, taken in this computer's time zone.
+
 **Answers questions** in the chat, looking into coppermind with read-only tools: exact
 filters and words, meaning (so "desserts that need no oven" finds a tiramisù, even saved with
 other words or in another language), one item with its text, the passages of a long text. Ask for a file you
@@ -131,6 +145,9 @@ scripts/run.sh check      # verifies configuration and secrets, without connecti
 scripts/run.sh            # starts the agent by hand (podman stop sazed-agent stops it)
 scripts/install-backup.sh   # a copy of coppermind every day, into [backup] directory of
                           # config.toml (a folder a cloud client syncs, for example)
+scripts/import-whatsapp.sh <export.zip>  # brings the links of an exported WhatsApp chat into
+                          # coppermind with their dates (stops the service, imports, starts it
+                          # again); --dry-run counts, --remove takes them back
 scripts/install-service.sh  # runs it as a service of your user instead (Podman Quadlet and
                           # systemd): it starts at login, restarts if it fails; --remove removes it
 scripts/contract-test.sh  # the agent against the Worker's code in wrangler dev, with Node and

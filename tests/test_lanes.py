@@ -145,7 +145,7 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
 
     def processor(self, token=TOKEN, delays=(0.05, 0.1), claude=None, reads=False, read_wait=5.0, listener=None,
                   videos=None, listen_wait=5.0, documents=None, lookup=None, big_files=None, meanings=None,
-                  places=None):
+                  places=None, import_pace=0.0):
         reader = None
         if reads:
             reader = Reader(transport=self.web.transport, allow=allow_all)
@@ -154,7 +154,8 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
                          Reactions("👍", "😢", "🤷"), delays, typing_interval=0.05, idle_wait=5.0,
                          config_pause=30.0, memory=self.memory, claude=claude, reader=reader, read_wait=read_wait,
                          listener=listener, videos=videos, listen_wait=listen_wait, documents=documents,
-                         lookup=lookup, big_files=big_files, meanings=meanings, places=places)
+                         lookup=lookup, big_files=big_files, meanings=meanings, places=places,
+                         import_pace=import_pace)
 
     def with_claude(self, key=fake_claude.KEY, **options):
         """Un finto Claude, e il processore che lo usa."""
@@ -820,6 +821,67 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.replies(), ["Ciao Ada, questo non sono riuscito a leggerlo, quindi non so di che cosa "
                                           "parla: scrivimi due parole e le terrò insieme."])
 
+    async def test_what_was_imported_is_read_in_silence(self):
+        self.web.route("https://example.com/via", 410)
+        self.web.page("https://example.com/vuota", "<title></title><p></p>")
+        self.web.page("https://example.com/torta", ARTICLE)
+        for n, page in enumerate(("via", "vuota", "torta"), 1):  # da un'importazione: non sono messaggi della chat
+            self.memory.save(42, -n, 1_700_000_000, [Draft("link", url=f"https://example.com/{page}")])
+        await self.start(self.processor(reads=True))
+        await self.until(lambda: all(i.extraction != "pending" for i in self.items()))
+        await asyncio.sleep(0.2)  # se un avviso dovesse partire, partirebbe ora
+        self.assertEqual([i.extraction for i in self.items()], ["unavailable", "failed", "complete"])
+        self.assertEqual((self.items()[1].read_error, self.items()[2].title),
+                         ("nella pagina non c'è testo da leggere", "Torta di mele"))
+        self.assertEqual(self.telegram.calls, [])  # né 🤷 né la richiesta di due parole: in chat non c'è nulla
+
+    async def test_what_was_imported_is_described_like_the_rest_and_never_asks_for_two_words(self):
+        self.web.page("https://example.com/torta", ARTICLE)
+        self.memory.save(42, -1, 1_700_000_000, [Draft("link", url="https://example.com/torta")])
+        self.memory.save(42, -2, 1_700_000_000, [Draft("note", note="Farina 250 g, acqua 150 ml", look_up=True)])
+        p = self.with_claude(reads=True)
+        self.claude.on("describe", lambda m: fake_claude.description(
+            "recipe", "Impasto", ["pane"], "Dosi per un impasto.", useful=m["source"] == "note"))
+        self.record(p, update(1, "/aiuto", lang="it"))  # l'utente scrive in italiano: così si descrive ciò che ha portato
+        await self.start(p)
+        await self.until(lambda: all(i.extraction == "complete" for i in self.items()))
+        await asyncio.sleep(0.2)
+        link, note = self.items()
+        self.assertEqual((note.kind, note.title, note.topics, note.summary, note.note),
+                         ("recipe", "Impasto", ["pane"], "Dosi per un impasto.", "Farina 250 g, acqua 150 ml"))
+        self.assertEqual({m["language"] for m in self.claude.messages("describe")}, {"it"})
+        self.assertEqual(len(self.replies()), 1)  # la risposta ad /aiuto: per il link che non dice nulla, nessuna richiesta
+        self.assertFalse([prm for _, prm in self.telegram.ok_calls("setMessageReaction") if prm["message_id"] != 10])
+
+    async def test_imported_items_are_read_one_at_a_time_and_the_chat_goes_first(self):
+        for name in ("a", "b", "chat"):
+            self.web.page(f"https://example.com/{name}", ARTICLE)
+        for n, name in enumerate(("a", "b"), 1):
+            self.memory.save(42, -n, 1_700_000_000, [Draft("link", url=f"https://example.com/{name}")])
+        p = await self.start(self.processor(reads=True, import_pace=0.6))
+        await self.until(lambda: "https://example.com/a" in self.web.requests)
+        began = time.monotonic()
+        self.record(p, update(1, "https://example.com/chat"))  # arriva mentre l'importazione aspetta il suo passo
+        await self.until(lambda: "https://example.com/b" in self.web.requests)
+        self.assertGreaterEqual(time.monotonic() - began, 0.5)
+        self.assertEqual([u for u in self.web.requests if u.startswith("https://example.com/")],
+                         ["https://example.com/a", "https://example.com/chat", "https://example.com/b"])
+
+    async def test_an_imported_item_that_a_question_awaits_does_not_wait_its_turn(self):
+        for name in ("a", "b"):
+            self.web.page(f"https://example.com/{name}", ARTICLE)
+        for n, name in enumerate(("a", "b"), 1):
+            self.memory.save(42, -n, 1_700_000_000, [Draft("link", url=f"https://example.com/{name}")])
+        p, awaited = self.processor(reads=True, import_pace=60.0), []
+        with mock.patch.object(p, "_awaited", lambda: list(awaited)):
+            await self.start(p)
+            await self.until(lambda: self.items()[0].extraction == "complete")
+            await asyncio.sleep(0.2)
+            self.assertEqual(self.items()[1].extraction, "pending")  # il secondo aspetta il suo passo
+            awaited.append(self.items()[1].id)  # una domanda ne parla
+            p.notify()
+            await self.until(lambda: self.items()[1].extraction == "complete")
+
     async def test_a_reading_that_keeps_failing_is_retried_then_given_up(self):
         self.web.route("https://example.com/giu", 503)
         p = self.processor(reads=True)
@@ -1411,9 +1473,10 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
         broken[0] = False
         self.web.page("https://example.com/giu", ARTICLE)
         self.record(p, tap(6, "retry:all", notice))
-        await self.until(lambda: self.state(1) == "done" and self.memory.get(giu.id).extraction == "complete")
-        answers = [prm["text"] for _, prm in self.telegram.ok_calls("answerCallbackQuery")]
-        self.assertEqual(answers, ["Te ne mostro 2.", "Ne riprovo 2."])
+        answers = lambda: [prm["text"] for _, prm in self.telegram.ok_calls("answerCallbackQuery")]
+        await self.until(lambda: self.state(1) == "done" and self.memory.get(giu.id).extraction == "complete"
+                         and len(answers()) == 2)  # la lettura ripresa può finire prima della risposta al tocco
+        self.assertEqual(answers(), ["Te ne mostro 2.", "Ne riprovo 2."])
         self.record(p, update(7, "/bilancio"))
         await self.until(lambda: self.state(7) == "done")
         self.assertEqual(self.replies()[-1], "Ciao Ada, finora mi hai mandato 3 messaggi.\n✅ Elaborati: 3\n"
@@ -1448,6 +1511,21 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
                          ["Te ne mostro 2.", "Te ne mostro 1.", "Non c'è più nulla da riprovare."])
         self.assertEqual([prm["message_id"] for _, prm in self.telegram.ok_calls("editMessageReplyMarkup")],
                          [more[0][0], 9999])  # Più indietro serve una volta; un segno guasto sparisce
+
+    async def test_imported_items_to_retry_have_no_message_to_show_but_retry_all_takes_them(self):
+        self.web.route("https://example.com/giu", 503)
+        self.memory.save(42, -1, 1_700_000_000, [Draft("link", url="https://example.com/giu")])
+        p = await self.start(self.processor(reads=True))
+        await self.until(lambda: self.items()[0].retryable)
+        self.assertEqual(self.memory.readings(42), {"retry": 1, "lost": 0})  # nel bilancio c'è
+        self.record(p, tap(1, "show:retry", 9999))
+        await self.until(lambda: self.state(1) == "done")
+        self.assertEqual(self.replies(), [])  # nessun messaggio da indicare
+        self.assertIn("vengono da un'importazione", self.telegram.ok_calls("answerCallbackQuery")[0][1]["text"])
+        self.web.page("https://example.com/giu", ARTICLE)  # il sito è tornato
+        self.record(p, tap(2, "retry:all", 9999))
+        await self.until(lambda: self.items()[0].extraction == "complete")
+        self.assertEqual(self.reactions(), [])  # nessun 👍 su un messaggio che non c'è
 
     async def test_a_source_that_is_gone_offers_no_retry(self):
         self.web.route("https://example.com/via", 410)

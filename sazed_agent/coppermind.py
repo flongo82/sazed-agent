@@ -36,6 +36,10 @@ Un messaggio dimenticato (forget) non lascia tracce: via le sue righe, gli eleme
 porta e le risposte di Nominatim di cui nessuno parla più; scrub() compatta l'indice del testo e
 svuota il WAL, e secure_delete azzera le pagine liberate.
 
+Un riferimento con message_id negativo non è un messaggio della chat: è qualcosa portato da fuori
+(un'importazione; Telegram numera i messaggi da 1). Vale come ogni altro, con la sua data, ma si
+legge dopo ciò che arriva dalla chat (to_read) e in chat non ha nulla da mostrare (Item.imported).
+
 Ricerca: filtri esatti (tipo, piattaforma, sito, ingresso, date), che danno elenchi completi e
 il loro totale, più il testo con FTS5 (senza badare agli accenti, anche per inizio di parola).
 E per significato (by_meaning): ogni elemento letto ha un vettore, calcolato fuori da qui
@@ -297,6 +301,11 @@ class Item:
     updated_at: float = 0.0    # l'ultimo cambiamento: il significato calcolato prima va rifatto
     reading: int = 0           # il numero della lettura: l'esito si scrive solo se è ancora quello
     place_source: str | None = None   # "photo" (i dati della foto) o "words" (le parole dell'utente)
+
+    @property
+    def imported(self):
+        """Portato da fuori, non da un messaggio della chat: in chat non ha nulla da mostrare."""
+        return self.message_id is not None and self.message_id < 0
 
 
 @dataclass(frozen=True)
@@ -597,14 +606,15 @@ class Coppermind:
 
     def to_read(self, sources, first=()):
         """Il prossimo elemento da leggere adesso fra quelli di questi ingressi: prima quelli
-        indicati in first (una domanda li aspetta), poi in ordine di arrivo. None se nessuno."""
+        indicati in first (una domanda li aspetta), poi quelli della chat in ordine di arrivo, e
+        solo dopo quelli importati: un'importazione lunga non fa aspettare la chat. None se nessuno."""
         sources, first = tuple(sources), tuple(first)
         if not sources:
             return None
         row = self.db.execute(
             f"SELECT * FROM items WHERE extraction = 'pending' AND next_read_at <= ?"
             f" AND source IN ({', '.join('?' * len(sources))})"
-            f" ORDER BY id IN ({', '.join('?' * len(first))}) DESC, saved_at, id LIMIT 1",
+            f" ORDER BY id IN ({', '.join('?' * len(first))}) DESC, COALESCE(message_id, 0) < 0, saved_at, id LIMIT 1",
             (self.clock(), *sources, *first)).fetchone()
         return _item(row) if row else None
 

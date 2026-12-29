@@ -16,6 +16,7 @@ import signal
 import sys
 from urllib.parse import urlsplit
 
+from . import whatsapp
 from .claude import Claude
 from .config import ConfigError, load
 from .coppermind import Coppermind, CoppermindError
@@ -83,6 +84,53 @@ def check(config_path):
     print(f"File oltre i 20 MB: {big_files_status(config)}.")
     print(f"Ricerca per significato: {meaning_status(config)}.")
     print(f"Instagram: {instagram_status(config)}.")
+
+
+def import_whatsapp(config_path, export, chat=None, sender=None, everyone=False, dry_run=False, remove=False):
+    """Porta in coppermind i link (e le note) di una chat esportata da WhatsApp, con le date di
+    allora e senza toccare la chat di Telegram; con remove li toglie. L'agente dev'essere fermo:
+    alla ripartenza legge ciò che è arrivato, dopo quello che gli arriva dalla chat."""
+    config = load(config_path)
+    text, files = whatsapp.read_export(export)
+    messages = whatsapp.parse(text)
+    who = whatsapp.senders(messages)
+    if sender is not None:
+        messages = [m for m in messages if m.sender == sender]
+        if not messages:
+            raise whatsapp.ExportError(f"nessun messaggio di {sender!r}: in questa chat scrivono "
+                                       + ", ".join(repr(name) for name, _ in who))
+    elif len(who) > 1 and not everyone:
+        raise whatsapp.ExportError(
+            "in questa chat scrivono in più d'uno: " + ", ".join(f"{name!r} ({n})" for name, n in who)
+            + ". Scegli con --sender NOME, o --all-senders per tutti")
+    with single_instance(config.data_dir / "agent.lock"):
+        journal = Journal(config.journal_path)
+        try:
+            memory = Coppermind(journal.db)
+            if chat is None:
+                chats = journal.chats()
+                if len(chats) != 1:
+                    raise whatsapp.ExportError(
+                        "non so a quale chat di Telegram legare gli elementi: indicala con --chat"
+                        if chats else "il registro è vuoto: manda prima un messaggio a sazed, o indica la chat con --chat")
+                chat = chats[0]
+            if remove:
+                gone = whatsapp.take_back(memory, chat, messages)
+                print(f"Tolti da coppermind {gone} {'elemento' if gone == 1 else 'elementi'} di questa esportazione;"
+                      f" ne restano {memory.count()}.")
+                return
+            report = whatsapp.bring(memory, chat, messages, dry_run=dry_run)
+            first, last = min(m.when for m in messages), max(m.when for m in messages)
+            print(f"{'Prova, nulla di scritto. ' if dry_run else ''}Chat dal {first:%d/%m/%Y} al {last:%d/%m/%Y}:"
+                  f" {report.messages} messaggi da tenere.")
+            print(f"Elementi nuovi: {report.saved} (di cui note: {report.notes}); già in coppermind: {report.already}.")
+            if report.files:
+                print(f"Messaggi con un file, non importati: {report.files}. L'archivio dei file è la chat di"
+                      f" Telegram: mandali lì.")
+            if not dry_run:
+                print(f"coppermind: {memory.count()} elementi. Alla ripartenza l'agente li legge, in silenzio.")
+        finally:
+            journal.close()
 
 
 def big_files_status(config):
@@ -244,12 +292,23 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check", help="verifica configurazione, segreti, registro e coppermind")
     commands.add_parser("run", help="si collega al Worker e registra i messaggi")
+    bring = commands.add_parser("import-whatsapp", help="porta in coppermind i link di una chat esportata da"
+                                                        " WhatsApp, con le loro date (ad agente fermo)")
+    bring.add_argument("export", help="lo zip, o il file di testo, che WhatsApp prepara con Esporta chat")
+    bring.add_argument("--chat", type=int, help="la chat di Telegram dell'utente, se il registro ne ha più d'una")
+    bring.add_argument("--sender", help="solo i messaggi di questo mittente")
+    bring.add_argument("--all-senders", action="store_true", help="i messaggi di tutti, anche in un gruppo")
+    bring.add_argument("--dry-run", action="store_true", help="conta soltanto, senza scrivere")
+    bring.add_argument("--remove", action="store_true", help="toglie ciò che l'importazione ha portato")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # scrive ogni indirizzo: i link dell'utente non vanno nei log
     try:
         if args.command == "check":
             check(args.config)
+        elif args.command == "import-whatsapp":
+            import_whatsapp(args.config, args.export, args.chat, args.sender, args.all_senders, args.dry_run,
+                            args.remove)
         else:
             run(args.config)
     except ConfigError as err:
@@ -260,6 +319,9 @@ def main(argv=None):
         return 1
     except AlreadyRunning as err:
         print(f"Già in esecuzione: {err}", file=sys.stderr)
+        return 1
+    except whatsapp.ExportError as err:
+        print(f"Importazione non fatta: {err}", file=sys.stderr)
         return 1
     except Replaced:
         print("Fermato: un altro agente si è collegato al Worker al posto di questo, e ne deve "
