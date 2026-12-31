@@ -1,5 +1,5 @@
 """Documenti costruiti dai test, senza file nel repository: PDF scritti a mano (testo o una
-scansione), EPUB, DOCX e ODT come archivi zip."""
+scansione), EPUB, DOCX, ODT, PPTX e ODP come archivi zip."""
 
 import html
 import zipfile
@@ -95,3 +95,70 @@ def odt(path, heading, paragraphs, title=None, creator=None):
         z.writestr("content.xml",
                    f'<office:document-content xmlns:office="{office}" xmlns:text="{text}"><office:body><office:text>'
                    f'{body}</office:text></office:body></office:document-content>')
+
+
+def pptx(path, slides, title=None, creator=None, shown=None, index=True, fallback=None):
+    """Una presentazione PPTX: di ogni diapositiva i suoi paragrafi, ciascuno in una casella (un a
+    capo dentro un paragrafo è un a:br). I file sono slide1.xml, slide2.xml...; shown dà l'ordine
+    in cui la presentazione li mostra (di norma lo stesso), index=False toglie l'indice. Con
+    fallback ogni diapositiva ha in più una copia di riserva (mc:Fallback) con quel testo."""
+    a, p = "http://schemas.openxmlformats.org/drawingml/2006/main", "http://schemas.openxmlformats.org/presentationml/2006/main"
+    r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    mc = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+
+    def box(paragraph):
+        runs = "<a:br/>".join(f"<a:r><a:t>{html.escape(line)}</a:t></a:r>" for line in paragraph.split("\n"))
+        return f"<p:sp><p:txBody><a:bodyPr/><a:p>{runs}</a:p></p:txBody></p:sp>"
+
+    with zipfile.ZipFile(path, "w") as z:
+        for number, paragraphs in enumerate(slides, 1):
+            spare = (f'<mc:AlternateContent xmlns:mc="{mc}"><mc:Choice Requires="a14"><p:pic/></mc:Choice>'
+                     f"<mc:Fallback>{box(fallback)}</mc:Fallback></mc:AlternateContent>") if fallback else ""
+            z.writestr(f"ppt/slides/slide{number}.xml",
+                       f'<p:sld xmlns:a="{a}" xmlns:p="{p}"><p:cSld><p:spTree>{"".join(map(box, paragraphs))}{spare}'
+                       "</p:spTree></p:cSld></p:sld>")
+        order = shown or range(1, len(slides) + 1)
+        z.writestr("ppt/presentation.xml",
+                   f'<p:presentation xmlns:p="{p}" xmlns:r="{r}"><p:sldIdLst>'
+                   + "".join(f'<p:sldId id="{255 + n}" r:id="rId{n}"/>' for n in order)
+                   + "</p:sldIdLst></p:presentation>")
+        if index:
+            z.writestr("ppt/_rels/presentation.xml.rels",
+                       '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                       + "".join(f'<Relationship Id="rId{n}" Type="{r}/slide" Target="slides/slide{n}.xml"/>' for n in order)
+                       + "</Relationships>")
+        if title or creator:
+            z.writestr("docProps/core.xml",
+                       '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"'
+                       ' xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                       f'<dc:title>{html.escape(title or "")}</dc:title><dc:creator>{html.escape(creator or "")}</dc:creator>'
+                       '</cp:coreProperties>')
+
+
+def odp(path, slides, title=None, creator=None, notes=None):
+    """Una presentazione ODP: di ogni diapositiva il titolo e i paragrafi; con notes, sotto ogni
+    diapositiva le note del relatore con quel testo."""
+    office, text = "urn:oasis:names:tc:opendocument:xmlns:office:1.0", "urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+    draw = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+    presentation = "urn:oasis:names:tc:opendocument:xmlns:presentation:1.0"
+
+    def frame(paragraph):
+        return f"<draw:frame><draw:text-box><text:p>{html.escape(paragraph)}</text:p></draw:text-box></draw:frame>"
+
+    pages = "".join(
+        f'<draw:page draw:name="page{number}">{"".join(map(frame, paragraphs))}'
+        + (f"<presentation:notes>{frame(notes)}</presentation:notes>" if notes else "") + "</draw:page>"
+        for number, paragraphs in enumerate(slides, 1))
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("mimetype", "application/vnd.oasis.opendocument.presentation")
+        z.writestr("meta.xml",
+                   f'<office:document-meta xmlns:office="{office}" xmlns:dc="http://purl.org/dc/elements/1.1/"'
+                   ' xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0"><office:meta>'
+                   f'<dc:title>{html.escape(title or "")}</dc:title>'
+                   f'<meta:initial-creator>{html.escape(creator or "")}</meta:initial-creator>'
+                   '</office:meta></office:document-meta>')
+        z.writestr("content.xml",
+                   f'<office:document-content xmlns:office="{office}" xmlns:text="{text}" xmlns:draw="{draw}"'
+                   f' xmlns:presentation="{presentation}"><office:body><office:presentation>{pages}'
+                   '</office:presentation></office:body></office:document-content>')
+

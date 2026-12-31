@@ -46,8 +46,11 @@ spoken in a voice message count like typed ones, so a question asked aloud gets 
   computer too: tesseract reads a frame every second, repeated captions become one, and Claude
   gets that text with a frame for each different caption, to read it cleanly. In a reel without
   sound or caption the writing is often all it says;
-- documents (PDF, EPUB, DOCX, ODT, plain text): only their file data and first pages unless
-  you ask for more, enough for the title, the authors and a paper's abstract. When a published
+- documents (PDF, EPUB, DOCX, ODT, PPTX and ODP presentations, plain text): only their file
+  data and first pages unless you ask for more, enough for the title, the authors and a paper's
+  abstract. When the first two pages of a PDF say little (a book's cover and title page, the
+  first slides) sazed looks a few pages further, within the same amount of text. Of a
+  presentation it reads the words of the slides, in the order they are shown. When a published
   work's first pages do not say what it is about, its card is looked up in free catalogues
   (Open Library, Crossref, Wikipedia); personal documents are never looked up. Ask to read a
   document in full, with it or later, and the whole text is read and summarised.
@@ -215,7 +218,7 @@ stop it here first, then copy this folder with its `data/` and `secrets/`.
 | Agent | The code saves, the model interprets: Claude says what your words are for and describes what was read, as structured data that the code checks and writes; to answer, it has read-only tools on coppermind and the recent conversation. Haiku interprets and answers, Sonnet writes the cards; each stands in for the other when an answer cannot be used |
 | Links | Short links followed; pages read with Python's HTML parser; public previews (oEmbed) for Instagram, TikTok and YouTube; yt-dlp for YouTube; only public hosts, at most 5 MB, never an address inside your home network: the connection goes to the address that was checked, with the name kept for TLS |
 | Audio and video | ffmpeg for the audio and a few frames, whisper.cpp on the processor at low priority, the first half hour at most |
-| Documents | poppler for PDFs (the first page as an image, for scans); EPUB, DOCX and ODT with Python's standard library, with limits against archives that unroll beyond measure |
+| Documents | poppler for PDFs (the first page as an image, for scans); EPUB, DOCX, ODT, PPTX and ODP with Python's standard library, with limits against archives that unroll beyond measure |
 | Large files | MTProto (Telethon) with the bot's token, up to 2 GB, four pieces at a time |
 | coppermind | A single SQLite file, shared with the journal so that saving an item and moving its message forward are one transaction: exact filters and full-text search (FTS5). The words of each message about an item are kept apart, so editing a message changes only its own words; item numbers are never reused, and a reading that something newer has overtaken writes nothing |
 | Places | EXIF of photos sent as files read in pure Python (JPEG, HEIC); places named in your words, through Claude; Nominatim at most once a second, answers kept in coppermind; place in the text index and in the card for meaning, dates of photos taken by the day they were taken, and a `search_near` tool for distances. A photo too big for Claude, or in HEIC, is shrunk by ffmpeg; a photo is never read whole into memory (at most what Claude accepts, and for the EXIF its first megabyte, plus one more for an HEIC's Exif item) |

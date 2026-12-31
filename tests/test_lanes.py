@@ -15,7 +15,7 @@ from sazed_agent import intake, lanes
 from sazed_agent.claude import Claude, Interpretation
 from sazed_agent.config import Reactions
 from sazed_agent.coppermind import Coppermind, Draft, connect
-from sazed_agent.documents import Documents
+from sazed_agent.documents import GLANCE_FURTHER, Documents
 from sazed_agent.journal import Journal
 from sazed_agent.lanes import Processor, _parts, lane_for
 from sazed_agent.places import Place
@@ -32,6 +32,12 @@ from tests.files import pdf
 
 ARTICLE = ("<title>Torta di mele</title><article><p>Tre uova, zucchero, farina e mele: la torta della domenica, "
            "soffice e profumata di cannella.</p></article>")
+
+
+def long_pdf(*pages, **meta):
+    """Un PDF lungo: l'ultima pagina sta oltre quelle che si guardano di norma, anche quando le
+    prime dicono poco e si guarda più avanti."""
+    return pdf([*pages[:-1], *["pagina di mezzo"] * GLANCE_FURTHER, pages[-1]], **meta)
 
 
 def update(update_id, text=None, lang="it", edited=False, **fields):
@@ -646,8 +652,8 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
         p = self.with_claude(documents=Documents(), lookup=lookup)
         self.claude.on("describe", lambda m: fake_claude.description(
             "article", "Notes on the Engine", ["macchine"], "Una macchina che tesse numeri.", ["Ada Lovelace"], True))
-        engine = pdf(["Notes on the Engine", "Abstract: a machine that weaves numbers", "Chapter three"],
-                     author="Ada Lovelace")
+        engine = long_pdf("Notes on the Engine", "Abstract: a machine that weaves numbers", "Chapter three",
+                          author="Ada Lovelace")
         await self.handle(self.document(1, engine, "engine.pdf"), processor=p)
         await self.until(lambda: self.items()[0].extraction != "pending")
         [item] = self.items()
@@ -734,7 +740,7 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
             return fake_claude.description("book", "Mistborn", published=True,
                                            summary="Prime pagine." if m["partial"] else "Tutto il libro.")
         self.claude.on("describe", describe)
-        await self.handle(self.document(1, pdf(["Mistborn", "Prologo", "Capitolo tre"])), processor=p)
+        await self.handle(self.document(1, long_pdf("Mistborn", "Prologo", "Capitolo tre")), processor=p)
         await self.until(lambda: self.items()[0].extraction == "complete")
         [item] = self.items()
         self.assertEqual((asked, item.read_full, item.summary), ([True], True, "Tutto il libro."))
@@ -763,7 +769,7 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
         self.claude.on("interpret", lambda m: interpretation(read_in_full_named="pozzo ascensione"))
         self.claude.on("answer", lambda messages: "fatto.")
         p = await self.start(p)
-        self.record(p, self.document(1, pdf(["Il pozzo", "Prologo", "Capitolo tre: il pozzo"])))
+        self.record(p, self.document(1, long_pdf("Il pozzo", "Prologo", "Capitolo tre: il pozzo")))
         await self.until(lambda: self.state(1) == "done" and self.items()[0].extraction == "partial")
         self.record(p, update(2, "leggi tutto il pozzo dell'ascensione di Sanderson"))
         await self.until(lambda: self.state(2) == "done")

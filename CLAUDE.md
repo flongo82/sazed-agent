@@ -28,7 +28,7 @@ con la copertina), dei file di Telegram fino a 20 MB (foto guardate da Claude; v
 video trascritti da whisper.cpp sul processore, con quattro fotogrammi per i video), video di
 YouTube con yt-dlp (descrizione, sottotitoli nella lingua originale o, se mancano, l'audio) e
 descrizione dal contenuto. Le parole dette in un vocale valgono come quelle scritte: una domanda
-fatta a voce ha la sua risposta. Documenti (PDF, EPUB, DOCX, ODT, testo) letti in parte come vuole
+fatta a voce ha la sua risposta. Documenti (PDF, EPUB, DOCX, ODT, PPTX, ODP, testo) letti in parte come vuole
 R9, con le schede di Open Library, Crossref e Wikipedia per le opere pubblicate senza abstract, e
 letti tutti solo su richiesta. I file chiesti tornano in chat (R6); i file oltre i 20 MB si
 scaricano via MTProto, quattro parti insieme (R7). Passo 4.3 completato. Ricerca per significato
@@ -53,7 +53,8 @@ dai dati EXIF e dalle parole dell'utente, con Nominatim.
   per scritta diversa a Claude; trascrizione con whisper.cpp (priorità bassa, al più mezz'ora), in una cartella
   temporanea che sparisce subito dopo
 - `sazed_agent/documents.py`: i documenti: dati del file e prime pagine, o tutto il testo su
-  richiesta; PDF con poppler, EPUB, DOCX e ODT con la libreria standard e limiti sugli archivi
+  richiesta; PDF con poppler (se le prime due pagine dicono poco, fino alla dodicesima), EPUB,
+  DOCX, ODT e presentazioni (PPTX, ODP) con la libreria standard e limiti sugli archivi
 - `sazed_agent/reader.py`: si connette all'indirizzo che `public_address` ha controllato, non al
   nome (DNS rebinding), con il nome nell'header Host e nel nome TLS; nessun riuso delle connessioni
 - `sazed_agent/photos.py`: luogo e momento dello scatto dall'EXIF di un JPEG o di un HEIC, in
@@ -96,7 +97,7 @@ dai dati EXIF e dalle parole dell'utente, con Nominatim.
   prova il giro completo, `fake_web.py` un finto web per il lettore (httpx.MockTransport),
   `fake_whisper.py` e `fake_ytdlp.py` un finto `whisper-cli` e un finto `yt-dlp` (i test di
   `listener.py` usano il vero ffmpeg), `fake_llama_server.py` un finto `llama-server` e
-  `fake_meanings.py` un finto calcolo dei significati, `files.py` costruisce PDF, EPUB, DOCX e ODT per i test
+  `fake_meanings.py` un finto calcolo dei significati, `files.py` costruisce PDF, EPUB, DOCX, ODT, PPTX e ODP per i test
   (quelli di `documents.py` usano il vero poppler).
   `contract.py`
   (fuori dalla scoperta di unittest) prova l'agente contro il vero codice del Worker
@@ -305,7 +306,12 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
 - Il lettore apre solo host pubblici (niente rete di casa né loopback, anche dopo un rimando),
   scarica al massimo 5 MB e non scrive nulla su disco.
 - Documenti (R9): di norma solo i dati del file e le prime pagine; tutto il testo solo se
-  l'utente lo chiede (una richiesta è una domanda, che ha risposta a lettura finita). Le schede
+  l'utente lo chiede (una richiesta è una domanda, che ha risposta a lettura finita). Di un PDF
+  le prime due pagine; se dicono poco (meno di `GLANCE_LITTLE` caratteri: la copertina e il
+  frontespizio di un libro, le prime diapositive) si guarda fino alla `GLANCE_FURTHER`-esima, e
+  il testo che si tiene resta entro `GLANCE_CHARS`: così non costa di più (31 dicembre 2026). Di
+  una presentazione (PPTX, ODP) le parole delle diapositive, nell'ordine in cui le mostra e
+  ciascuna sotto il suo numero («Slide N:»), senza le note del relatore. Le schede
   in rete solo per opere pubblicate senza abstract, mai per documenti personali, e solo da fonti
   libere e gratuite: la ricerca web di Claude è a pagamento e l'utente non la vuole.
 - Backup del database a caldo con l'API di backup di SQLite, mai copiando il file in uso. Su un
