@@ -6,7 +6,9 @@ Annota ogni chiamata con il suo esito e risponde come Telegram. Si può farlo fa
   (stato, descrizione);
 - slow(funzione, secondi): le chiamate per cui la funzione è vera rispondono in ritardo.
 file(file_id, dati) mette un file sui finti server: getFile ne dà il percorso e GET
-/file/bot<token>/<percorso> lo scarica; downloads elenca i percorsi scaricati.
+/file/bot<token>/<percorso> lo scarica; downloads elenca i percorsi scaricati. Un file caricato
+(multipart/form-data) finisce fra quelli, con il file_id "caricato-<message_id>": la chiamata ne
+annota nome, tipo e dimensione, e la risposta è il messaggio con il suo file.
 
 url_entities(testo) dà le entità che Telegram aggiunge ai link di un messaggio.
 """
@@ -18,6 +20,24 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = "123:TEST-TOKEN"
+
+
+def _multipart(body, content_type):
+    """I campi di un modulo con un file: i parametri (del file, nome, tipo e dimensione) e il file."""
+    boundary = content_type.split("boundary=", 1)[1].encode()
+    params, uploaded = {}, None
+    for part in body.split(b"--" + boundary)[1:-1]:
+        head, _, data = part.partition(b"\r\n\r\n")
+        data, head = data[:-2], head.decode()
+        name = re.search(r'name="([^"]*)"', head)[1]
+        filename = re.search(r'filename="([^"]*)"', head)
+        if filename is None:
+            params[name] = data.decode()
+            continue
+        mime = re.search(r"Content-Type: (\S+)", head)[1]
+        params[name] = {"file_name": filename[1], "mime_type": mime, "file_size": len(data)}
+        uploaded = (name, filename[1], mime, data)
+    return params, uploaded
 
 
 def url_entities(text):
@@ -77,7 +97,12 @@ class FakeTelegram:
 
     def _handle(self, request):
         parts = request.path.strip("/").split("/")
-        params = json.loads(request.rfile.read(int(request.headers.get("content-length", 0))) or b"{}")
+        body, uploaded = request.rfile.read(int(request.headers.get("content-length", 0))), None
+        kind = request.headers.get("content-type", "")
+        if kind.startswith("multipart/form-data"):  # un file caricato: fra i parametri resta solo com'è fatto
+            params, uploaded = _multipart(body, kind)
+        else:
+            params = json.loads(body or b"{}")
         if len(parts) != 2 or parts[0] != f"bot{self.token}":
             return self._reply(request, None, params, 404, {"ok": False, "description": "Not Found"})
         method = parts[1]
@@ -102,6 +127,12 @@ class FakeTelegram:
             result = True
             if method in ("sendMessage", "copyMessage") or method.startswith("send") and method != "sendChatAction":
                 result = {"message_id": self._next_message_id}
+                if uploaded is not None:  # il messaggio con il file, come lo restituisce Telegram
+                    field, name, mime, data = uploaded
+                    file_id = f"caricato-{self._next_message_id}"
+                    self.files[file_id] = data
+                    result[field] = {"file_id": file_id, "file_unique_id": f"U{self._next_message_id}",
+                                     "file_name": name, "mime_type": mime, "file_size": len(data)}
                 self._next_message_id += 1
             if method == "getFile":
                 result = {"file_id": params["file_id"], "file_path": f"files/{params['file_id']}"}

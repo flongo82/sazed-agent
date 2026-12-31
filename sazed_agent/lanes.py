@@ -93,6 +93,12 @@ def lane_for(update):
     return "commands" if _command_of(update) in STATUS_COMMANDS | BALANCE_COMMANDS | FORGET_COMMANDS else "acquisition"
 
 
+def _held_at(item):
+    """Il messaggio della chat che tiene il file di un elemento: il suo, o per un file arrivato da
+    un'importazione quello con cui il bot lo ha messo nella chat (annotato fra i dati del file)."""
+    return (item.media or {}).get("message_id") or item.message_id
+
+
 def _cursor(text):
     """Il segno di «Più indietro» (":messaggio:tipo:numero"), o None se non è valido."""
     _, message_id, kind, ref = (text.split(":") + [""] * 4)[:4]
@@ -557,7 +563,7 @@ class Processor:
             if item is None or item.source not in FILES:
                 continue
             try:
-                await self.telegram.copy_message(entry.chat_id, item.chat_id, item.message_id,
+                await self.telegram.copy_message(entry.chat_id, item.chat_id, _held_at(item),
                                                  reply_to=entry.message_id)
                 continue
             except TelegramError as err:
@@ -892,7 +898,7 @@ class Processor:
                 if self.big_files is None or "too big" not in str(err):
                     raise
         log.info("elemento %s: file grande, scaricato via MTProto", item.id)
-        await self.big_files.download(item.chat_id, item.message_id, path)
+        await self.big_files.download(item.chat_id, _held_at(item), path)
 
     def _item_language(self, item):
         entry = self.journal.of_message(item.chat_id, item.message_id)

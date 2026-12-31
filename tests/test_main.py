@@ -8,6 +8,7 @@ import os
 import shutil
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -16,6 +17,7 @@ from sazed_agent.coppermind import Coppermind
 from sazed_agent.journal import Journal
 from sazed_agent.lanes import Processor
 from sazed_agent.link import Replaced, Unreachable
+from tests.fake_telegram import FakeTelegram
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "config.example.toml"
 
@@ -93,10 +95,16 @@ class Check(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("bot_token non esiste", err)
 
-    def bring(self, *options, text=None):
+    def bring(self, *options, text=None, files=None):
         export = self.dir / "chat.txt"
         export.write_text(text or "02/03/21, 17:20 - Ada: https://example.com/a\n"
                                   "03/03/21, 09:00 - Ada: comprare il riso\n", encoding="utf-8")
+        if files is not None:  # lo zip che WhatsApp prepara, con i file allegati
+            export = self.dir / "chat.zip"
+            with zipfile.ZipFile(export, "w") as z:
+                z.writestr("Chat WhatsApp con Casa.txt", text)
+                for name, data in files.items():
+                    z.writestr(name, data)
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = main(["--config", str(self.dir / "config.toml"), "import-whatsapp", str(export), *options])
@@ -121,6 +129,35 @@ class Check(unittest.TestCase):
         code, out, _ = self.bring("--chat", "42", "--remove")
         self.assertEqual((code, self.kept()), (0, []))
         self.assertIn("Tolti da coppermind 2 elementi", out)
+
+    def test_the_files_of_an_export_go_to_the_chat_only_when_asked(self):
+        fake = FakeTelegram(token="123:SEGRETO").start()
+        self.addCleanup(fake.stop)
+        config = self.dir / "config.toml"
+        config.write_text(config.read_text().replace("https://api.telegram.org", fake.api_base))
+        chat = "05/06/21, 10:00 - Ada: \u200eDOC-20210605-WA0001. (file allegato)\nil manuale\n"
+        files = {"DOC-20210605-WA0001.": b"%PDF-1.4 un manuale"}
+        code, out, err = self.bring("--chat", "42", text=chat, files=files)
+        self.assertEqual((code, self.kept(), fake.calls), (0, [], []), err)  # senza chiederlo, i file restano fuori
+        self.assertIn("Messaggi con un file, non importati: 1.", out)
+        self.assertIn("--files", out)
+        code, out, _ = self.bring("--chat", "42", "--files", "--dry-run", text=chat, files=files)
+        self.assertEqual((code, self.kept(), fake.calls), (0, [], []))
+        self.assertIn("File allegati: da mandare nella chat di Telegram 1; già custoditi 0; non partiti 0;"
+                      " non presenti nell'esportazione 0.", out)
+        code, out, err = self.bring("--chat", "42", "--files", text=chat, files=files)
+        self.assertEqual(code, 0, err)
+        self.assertIn("File allegati: mandati nella chat di Telegram 1; già custoditi 0;", out)
+        self.assertIn("coppermind: 1 elementi.", out)
+        self.assertEqual(self.kept(), [("il manuale", 42, True)])  # custodito con le parole che aveva
+        self.assertEqual([p["document"]["file_name"] for _, p in fake.ok_calls("sendDocument")],
+                         ["DOC-20210605-WA0001.pdf"])
+        self.assertNotIn("SEGRETO", out + err)
+        code, out, _ = self.bring("--chat", "42", "--files", text=chat, files=files)  # rifatto: non parte due volte
+        self.assertIn("mandati nella chat di Telegram 0; già custoditi 1;", out)
+        self.assertEqual(len(fake.ok_calls("sendDocument")), 1)
+        self.assertEqual(self.bring("--chat", "42", "--remove", text=chat, files=files)[0], 0)
+        self.assertEqual(self.kept(), [])
 
     def test_an_import_asks_whose_messages_and_which_chat_when_it_cannot_tell(self):
         code, _, err = self.bring()  # il registro è vuoto: non si sa di chi sia la chat di Telegram

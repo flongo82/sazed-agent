@@ -14,11 +14,14 @@ mai nei messaggi di errore né nei log.
 import asyncio
 import contextlib
 import json
+import secrets
 import urllib.error
 import urllib.parse
 import urllib.request
 
 FILE_MAX = 20_000_000  # l'API dei bot non dà file più grandi: oltre servirà MTProto
+UPLOAD_MAX = 50_000_000  # né ne accetta di più grandi da un bot
+UPLOAD_TIMEOUT = 600     # secondi: un file da 50 MB su una linea lenta
 CHUNK = 1 << 16
 # Per rimandare un file dal suo file_id: il metodo e il campo di ogni tipo di file.
 SEND_FILE = {"photo": ("sendPhoto", "photo"), "document": ("sendDocument", "document"),
@@ -97,6 +100,26 @@ class Telegram:
         await self._sent(chat_id, result["message_id"], reply_to)
         return result["message_id"]
 
+    async def upload_document(self, chat_id, path, name, mime=None, caption=None):
+        """Carica nella chat un file che Telegram non ha ancora, come documento e così com'è (senza
+        che Telegram ne faccia una foto o un video), senza suono di notifica. Restituisce il
+        messaggio che ne nasce, con il suo file (file_id, nome, tipo, dimensione)."""
+        fields = {"chat_id": str(chat_id), "disable_content_type_detection": "true", "disable_notification": "true"}
+        if caption:
+            fields["caption"] = caption
+        return await asyncio.to_thread(self._upload, "sendDocument", fields, "document", path, name, mime)
+
+    def _upload(self, method, fields, field, path, name, mime):
+        boundary = secrets.token_hex(16)
+        parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
+                 for key, value in fields.items()]
+        safe = "".join("_" if c in '"\\\r\n' else c for c in name)  # il nome sta fra virgolette, su una riga
+        with open(path, "rb") as file:
+            parts += [f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="{safe}"\r\n'
+                      f'Content-Type: {mime or "application/octet-stream"}\r\n\r\n'.encode(),
+                      file.read(), f"\r\n--{boundary}--\r\n".encode()]
+        return self._post(method, b"".join(parts), f"multipart/form-data; boundary={boundary}", UPLOAD_TIMEOUT)
+
     async def set_reaction(self, chat_id, message_id, emoji):
         await self.call("setMessageReaction", {
             "chat_id": chat_id, "message_id": message_id,
@@ -137,11 +160,14 @@ class Telegram:
         return await asyncio.to_thread(self._call, method, params)
 
     def _call(self, method, params):
+        return self._post(method, json.dumps(params).encode(), "application/json", self.timeout)
+
+    def _post(self, method, data, content_type, timeout):
         request = urllib.request.Request(
-            f"{self.api_base}/bot{self.token}/{method}", data=json.dumps(params).encode(),
-            headers={"content-type": "application/json"}, method="POST")
+            f"{self.api_base}/bot{self.token}/{method}", data=data,
+            headers={"content-type": content_type}, method="POST")
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 body = json.load(response)
         except urllib.error.HTTPError as err:
             with err:

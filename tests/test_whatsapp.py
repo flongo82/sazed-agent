@@ -1,16 +1,21 @@
 """L'esportazione di una chat di WhatsApp: come si legge e come entra in coppermind."""
 
+import asyncio
 import datetime
 import shutil
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 from sazed_agent import whatsapp
 from sazed_agent.coppermind import Coppermind, Draft
 from sazed_agent.journal import Journal
-from sazed_agent.whatsapp import ExportError, bring, parse, read_export, senders, take_back
+from sazed_agent.telegram import Telegram
+from sazed_agent.whatsapp import ExportError, bring, parse, read_export, send_files, senders, take_back
+from tests.fake_telegram import TOKEN, FakeTelegram
+from tests.files import docx, pdf
 
 ANDROID = """02/03/21, 17:16 - I messaggi e le chiamate sono crittografati end-to-end.
 02/03/21, 17:16 - Hai creato questo gruppo
@@ -26,6 +31,14 @@ Acqua, 150 ml.
 03/01/22, 08:00 - Ada: Questo messaggio è stato eliminato
 04/01/22, 08:00 - Ada: <Media omessi>
 05/01/22, 08:00 - Ada: https://www.instagram.com/reel/AAA111/
+"""
+
+WITH_FILES = """05/06/21, 10:00 - Ada: \u200eDOC-20210605-WA0001. (file allegato)
+05/06/21, 10:01 - Ada: \u200eIMG-20210605-WA0002.jpg (file allegato)
+il quadro del contatore
+06/06/21, 11:00 - Ada: \u200eDOC-20210606-WA0003.pdf (file allegato)
+07/06/21, 12:00 - Ada: \u200eVID-20210607-WA0004.mp4 (file allegato)
+08/06/21, 13:00 - Ada: https://example.com/a
 """
 
 IPHONE = """[02/03/21, 17:16:05] Appunti: \u200eI messaggi e le chiamate sono crittografati end-to-end.
@@ -175,3 +188,143 @@ class BringTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FilesTest(unittest.TestCase):
+    """I file allegati: il bot li mette nella chat di Telegram, e da lì si custodiscono."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.journal = Journal(self.dir / "coppermind.db")
+        self.addCleanup(self.journal.close)
+        self.memory = Coppermind(self.journal.db)
+        self.fake = FakeTelegram().start()
+        self.addCleanup(self.fake.stop)
+        self.telegram = Telegram(self.fake.api_base, TOKEN, timeout=5)
+        self.manual = pdf(["Manuale del contatore"])
+        self.bill = pdf(["Bolletta di giugno", "seconda pagina", "terza pagina"])
+        self.photo = b"\xff\xd8" + b"foto" * 30
+        self.messages = parse(WITH_FILES)
+        self.export = self.pack({"DOC-20210605-WA0001.": self.manual, "IMG-20210605-WA0002.jpg": self.photo,
+                                 "DOC-20210606-WA0003.pdf": self.bill})  # il video non c'è: non è stato esportato
+
+    def pack(self, files, name="chat.zip"):
+        packed = self.dir / name
+        with zipfile.ZipFile(packed, "w") as z:
+            z.writestr("Chat WhatsApp con Casa.txt", WITH_FILES)
+            for member, data in files.items():
+                z.writestr(member, data)
+        return packed
+
+    def send(self, export=None, **options):
+        said = []
+        report = asyncio.run(send_files(self.memory, self.telegram, 42, self.messages, export or self.export,
+                                        pause=0, say=said.append, **options))
+        return report, said
+
+    def sent(self):
+        return [params for _, params in self.fake.ok_calls("sendDocument")]
+
+    def items(self):
+        return sorted(self.memory.search(limit=50).items, key=lambda i: i.sent_at)
+
+    def test_files_go_to_the_chat_as_documents_and_are_kept_from_there_with_their_date_and_words(self):
+        report, said = self.send()
+        self.assertEqual((report.sent, report.already, report.failed, report.missing, report.too_big, said),
+                         (3, 0, 0, 1, [], []))
+        manual, photo, bill = self.sent()
+        self.assertEqual(manual, {  # senza suono, così com'è, con l'estensione che WhatsApp aveva tolto
+            "chat_id": "42", "disable_content_type_detection": "true", "disable_notification": "true",
+            "caption": "WhatsApp · 05/06/2021",
+            "document": {"file_name": "DOC-20210605-WA0001.pdf", "mime_type": "application/pdf",
+                         "file_size": len(self.manual)}})
+        self.assertEqual((photo["caption"], photo["document"]),
+                         ("WhatsApp · 05/06/2021\nil quadro del contatore",  # la data di allora e le parole di allora
+                          {"file_name": "IMG-20210605-WA0002.jpg", "mime_type": "image/jpeg",
+                           "file_size": len(self.photo)}))
+        self.assertEqual(bill["document"]["file_name"], "DOC-20210606-WA0003.pdf")
+        self.assertEqual(self.fake.files["caricato-9000"], self.manual)  # ciò che è partito è il file
+        kept = self.items()
+        self.assertEqual([(i.source, i.imported, i.extraction, i.title, i.note) for i in kept],
+                         [("document", True, "pending", "DOC-20210605-WA0001.pdf", None),
+                          ("document", True, "pending", "IMG-20210605-WA0002.jpg", "il quadro del contatore"),
+                          ("document", True, "pending", "DOC-20210606-WA0003.pdf", None)])
+        self.assertEqual(kept[0].sent_at, int(datetime.datetime(2021, 6, 5, 10, 0).timestamp()))
+        self.assertEqual(kept[0].media, {"file_id": "caricato-9000", "file_unique_id": "U9000",
+                                         "file_name": "DOC-20210605-WA0001.pdf", "mime_type": "application/pdf",
+                                         "file_size": len(self.manual), "message_id": 9000})  # dove sta nella chat
+        self.assertEqual(kept[0].message_id, self.messages[0].file_ref)
+        self.assertNotEqual(self.messages[0].file_ref, self.messages[0].ref)
+
+    def test_no_file_goes_twice_nor_one_the_chat_already_holds(self):
+        self.memory.save(42, 5, 1_700_000_000, [Draft("document", media={  # la foto, mandata a mano tempo fa
+            "file_id": "p", "file_unique_id": "P", "file_size": len(self.photo)})])
+        report, _ = self.send()
+        self.assertEqual((report.sent, report.already), (2, 1))
+        self.assertEqual([p["document"]["file_name"] for p in self.sent()],
+                         ["DOC-20210605-WA0001.pdf", "DOC-20210606-WA0003.pdf"])
+        report, _ = self.send()  # rifatto: nulla parte, nulla si aggiunge
+        self.assertEqual((report.sent, report.already, len(self.sent()), self.memory.count()), (0, 3, 2, 3))
+        bring(self.memory, 42, self.messages)  # e i link della stessa chat non toccano i file
+        self.assertEqual(self.memory.count(), 4)
+        # ciò che questa importazione ha già portato si riconosce dal suo riferimento, qualunque dimensione dica
+        other = Coppermind(Journal(self.dir / "altro.db").db)
+        other.save(42, self.messages[0].file_ref, 1_700_000_000, [Draft("document", media={
+            "file_id": "m", "file_unique_id": "M", "file_size": 7})])
+        report = asyncio.run(send_files(other, None, 42, self.messages, self.export, dry_run=True))
+        self.assertEqual((report.sent, report.already), (2, 1))
+
+    def test_a_dry_run_counts_and_sends_nothing(self):
+        report = asyncio.run(send_files(self.memory, None, 42, self.messages, self.export, dry_run=True))
+        self.assertEqual((report.sent, report.missing, self.fake.calls, self.memory.count()), (3, 1, [], 0))
+
+    def test_a_file_too_big_for_a_bot_is_named_and_one_that_fails_does_not_stop_the_others(self):
+        self.fake.fail("sendDocument", 400)  # il primo Telegram non lo prende
+        with mock.patch.object(whatsapp, "UPLOAD_MAX", len(self.bill) - 1):
+            tried = asyncio.run(send_files(self.memory, None, 42, self.messages, self.export, dry_run=True))
+            self.assertEqual((tried.sent, tried.too_big), (2, ["DOC-20210606-WA0003.pdf"]))  # lo dice già la prova
+            report, said = self.send()
+        self.assertEqual((report.sent, report.failed, report.too_big), (1, 1, ["DOC-20210606-WA0003.pdf"]))
+        self.assertEqual(len(said), 1)
+        self.assertIn("DOC-20210605-WA0001. non è partito: sendDocument: errore finto 400", said[0])
+        self.assertEqual([i.title for i in self.items()], ["IMG-20210605-WA0002.jpg"])
+        report, _ = self.send()  # rifatto: partono quelli rimasti indietro
+        self.assertEqual((report.sent, report.already, self.memory.count()), (2, 1, 3))
+
+    def test_a_passing_problem_is_tried_again_and_a_refused_token_stops_everything(self):
+        self.fake.fail("sendDocument", 500, 500)
+        with mock.patch.object(whatsapp, "SEND_WAIT", 0):
+            report, _ = self.send()
+        self.assertEqual((report.sent, report.failed), (3, 0))
+        self.assertEqual(len(self.fake.calls), 5)  # due tentativi a vuoto, poi tutti e tre
+        other = Coppermind(Journal(self.dir / "altro.db").db)
+        with self.assertRaises(ExportError) as ctx:
+            asyncio.run(send_files(other, Telegram(self.fake.api_base, "999:ALTRO", timeout=5), 42, self.messages,
+                                   self.export, pause=0))
+        self.assertIn("Telegram rifiuta il bot", str(ctx.exception))
+        self.assertEqual(other.count(), 0)
+
+    def test_a_text_export_carries_no_files_and_taking_back_removes_those_sent(self):
+        plain = self.dir / "chat.txt"
+        plain.write_text(WITH_FILES, encoding="utf-8")
+        report, _ = self.send(export=plain)
+        self.assertEqual((report.sent, report.missing, self.fake.calls), (0, 4, []))
+        self.send()
+        bring(self.memory, 42, self.messages)
+        self.assertEqual(self.memory.count(), 4)
+        self.assertEqual((take_back(self.memory, 42, self.messages), self.memory.count()), (4, 0))
+
+    def test_a_document_without_extension_gets_the_one_it_is(self):
+        word = self.dir / "word"
+        docx(word, ["Verbale"])
+        sheet = self.dir / "sheet"
+        with zipfile.ZipFile(sheet, "w") as z:
+            z.writestr("xl/workbook.xml", "<workbook/>")
+        unknown = self.dir / "unknown"
+        unknown.write_bytes(b"\x00\x01\x02\x03 dati")
+        self.assertEqual(whatsapp._named("DOC-20210605-WA0005.", word)[0], "DOC-20210605-WA0005.docx")
+        self.assertEqual(whatsapp._named("DOC-20210605-WA0006.", sheet)[0], "DOC-20210605-WA0006.xlsx")
+        self.assertEqual(whatsapp._named("DOC-20210605-WA0007.", unknown), ("DOC-20210605-WA0007.", None))
+        self.assertEqual(whatsapp._named("verbale.txt", word), ("verbale.txt", "text/plain"))  # chi ha un nome lo tiene
+

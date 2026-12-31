@@ -87,7 +87,8 @@ dai dati EXIF e dalle parole dell'utente, con Nominatim.
   (definitivi, da riprovare, di configurazione); il token non compare mai nei messaggi di errore
 - `sazed_agent/whatsapp.py`: l'esportazione di una chat di WhatsApp (zip o testo, Android e
   iPhone): messaggi, link, parole, file allegati; `bring` li porta in coppermind con le date di
-  allora, `take_back` li toglie
+  allora, `take_back` li toglie; `send_files` mette nella chat di Telegram i file allegati e li
+  custodisce da lì
 - `sazed_agent/__main__.py`: `python3 -m sazed_agent check`, `run` e `import-whatsapp` (istanza
   unica per `data/`)
 - `tests/`: test con `unittest`, senza rete; `fake_worker.py` e `fake_telegram.py` sono un
@@ -127,7 +128,7 @@ scripts/run.sh                     # avvia l'agente a mano nel container (podman
 scripts/install-service.sh         # l'agente come servizio dell'utente (Quadlet): --remove, --print
 scripts/install-backup.sh          # copia giornaliera di coppermind in [backup] directory: --remove
 scripts/backup.py                  # una copia adesso e l'oblio nelle copie (sul computer)
-scripts/import-whatsapp.sh <zip>   # i link di una chat di WhatsApp in coppermind: --dry-run, --remove
+scripts/import-whatsapp.sh <zip>   # i link di una chat di WhatsApp in coppermind: --dry-run, --remove, --files
 systemctl --user restart sazed-agent   # dopo scripts/build.sh, con il servizio
 journalctl --user -u sazed-agent -f    # i log del servizio
 scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente acceso)
@@ -233,7 +234,17 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
   e, a letture finite, com'è andata, perché non c'è un messaggio su cui far tornare 👍 o 🤷; il
   tocco resta aperto nel registro (`retrying` in `interpretation`, `Journal.hold`), come per la
   pulizia. Si descrive nella lingua dell'ultimo
-  messaggio della chat. I file non si importano (R6: l'archivio dei file è la chat). L'importazione
+  messaggio della chat. I file non entrano in coppermind se non passando dalla chat (R6: l'archivio
+  dei file è lei): con `--files` (31 dicembre 2026) è il bot a metterli lì (`send_files`,
+  `Telegram.upload_document`: come documenti, così come sono e senza suono, con «WhatsApp · data» e
+  le parole di allora in didascalia) e ciascuno si custodisce dal messaggio che ne nasce, con la
+  data che aveva, un riferimento negativo tutto suo (`Message.file_ref`) e fra i dati del file il
+  messaggio del bot che lo tiene (`media.message_id`): da lì si scarica se supera i 20 MB e da lì
+  si rimanda (`_held_at`). Non parte ciò che la chat custodisce già (stesso riferimento, o un file
+  della stessa dimensione) né ciò che supera i 50 MB che un bot può caricare, che si nomina; un
+  file che non parte non ferma gli altri. Solo per questo invio il container dell'importazione ha
+  la rete e i segreti, in sola lettura. `--remove` toglie anche questi elementi; i messaggi del bot
+  restano nella chat. L'importazione
   gira ad agente fermo, con lo stesso blocco di `run`. Rifatta dopo una pulizia delle fonti
   sparite, riporta i link tolti, che si rileggono.
 - Il codice salva, il modello interpreta: ingresso, link e file si custodiscono prima di

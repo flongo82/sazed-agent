@@ -86,12 +86,14 @@ def check(config_path):
     print(f"Instagram: {instagram_status(config)}.")
 
 
-def import_whatsapp(config_path, export, chat=None, sender=None, everyone=False, dry_run=False, remove=False):
+def import_whatsapp(config_path, export, chat=None, sender=None, everyone=False, dry_run=False, remove=False,
+                    files=False):
     """Porta in coppermind i link (e le note) di una chat esportata da WhatsApp, con le date di
-    allora e senza toccare la chat di Telegram; con remove li toglie. L'agente dev'essere fermo:
-    alla ripartenza legge ciò che è arrivato, dopo quello che gli arriva dalla chat."""
+    allora e senza toccare la chat di Telegram; con remove li toglie. Con files il bot mette nella
+    chat anche i file allegati, e li custodisce da lì (R6). L'agente dev'essere fermo: alla
+    ripartenza legge ciò che è arrivato, dopo quello che gli arriva dalla chat."""
     config = load(config_path)
-    text, files = whatsapp.read_export(export)
+    text, _ = whatsapp.read_export(export)  # i nomi dei file allegati qui non servono
     messages = whatsapp.parse(text)
     who = whatsapp.senders(messages)
     if sender is not None:
@@ -124,9 +126,18 @@ def import_whatsapp(config_path, export, chat=None, sender=None, everyone=False,
             print(f"{'Prova, nulla di scritto. ' if dry_run else ''}Chat dal {first:%d/%m/%Y} al {last:%d/%m/%Y}:"
                   f" {report.messages} messaggi da tenere.")
             print(f"Elementi nuovi: {report.saved} (di cui note: {report.notes}); già in coppermind: {report.already}.")
-            if report.files:
+            if files:
+                telegram = None if dry_run else Telegram(config.telegram_api_base, config.bot_token)
+                sent = asyncio.run(whatsapp.send_files(memory, telegram, chat, messages, export, dry_run=dry_run,
+                                                       say=print))
+                print(f"File allegati: {'da mandare' if dry_run else 'mandati'} nella chat di Telegram"
+                      f" {sent.sent}; già custoditi {sent.already}; non partiti {sent.failed};"
+                      f" non presenti nell'esportazione {sent.missing}.")
+                if sent.too_big:
+                    print(f"Oltre i 50 MB che un bot può caricare, da mandare a mano: {', '.join(sent.too_big)}.")
+            elif report.files:
                 print(f"Messaggi con un file, non importati: {report.files}. L'archivio dei file è la chat di"
-                      f" Telegram: mandali lì.")
+                      f" Telegram: con --files li manda lì il bot, e li custodisce.")
             if not dry_run:
                 print(f"coppermind: {memory.count()} elementi. Alla ripartenza l'agente li legge, in silenzio.")
         finally:
@@ -300,6 +311,8 @@ def main(argv=None):
     bring.add_argument("--all-senders", action="store_true", help="i messaggi di tutti, anche in un gruppo")
     bring.add_argument("--dry-run", action="store_true", help="conta soltanto, senza scrivere")
     bring.add_argument("--remove", action="store_true", help="toglie ciò che l'importazione ha portato")
+    bring.add_argument("--files", action="store_true",
+                       help="il bot mette nella chat di Telegram anche i file allegati, e li custodisce da lì")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # scrive ogni indirizzo: i link dell'utente non vanno nei log
@@ -308,7 +321,7 @@ def main(argv=None):
             check(args.config)
         elif args.command == "import-whatsapp":
             import_whatsapp(args.config, args.export, args.chat, args.sender, args.all_senders, args.dry_run,
-                            args.remove)
+                            args.remove, args.files)
         else:
             run(args.config)
     except ConfigError as err:

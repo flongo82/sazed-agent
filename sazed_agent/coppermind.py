@@ -780,6 +780,12 @@ class Coppermind:
                                (chat_id, message_id)).fetchall()
         return [_item(r) for r in rows]
 
+    def file_sizes(self, chat_id):
+        """Le dimensioni, in byte, dei file che la chat custodisce: per non portarne uno che c'è già
+        (un documento resta su Telegram così com'è, byte per byte)."""
+        rows = self.db.execute("SELECT media FROM items WHERE chat_id = ? AND media IS NOT NULL", (chat_id,))
+        return {size for size in (json.loads(r["media"]).get("file_size") for r in rows) if size}
+
     def count(self):
         return self.db.execute("SELECT COUNT(*) FROM items").fetchone()[0]
 

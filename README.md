@@ -114,8 +114,12 @@ which stay in the catalogue as sources no longer available. The agent reads what
 in after whatever arrives from the chat, one item every twenty seconds, with sites spread along
 the queue so that none is asked many times in a row. `/balance` counts them; "Retry all" takes
 them too, while "Show them" has no message to point at: with no message to carry a sign, sazed
-says that it is retrying them and, once they are read, how it went. Files are not imported: the archive of
-files is the Telegram chat, so send those there. Running the import again adds nothing (a longer
+says that it is retrying them and, once they are read, how it went. The attached files stay out
+unless you ask: the archive of files is the Telegram chat. With `--files` the bot itself puts
+them there, as documents and without a notification sound, each under the date it had and the
+words sent with it, and keeps them from that message; a document that WhatsApp exported without
+its extension gets it back. A file the chat already holds is skipped, and one beyond the 50 MB a
+bot can upload is named, to be sent by hand. Running the import again adds nothing (a longer
 export of the same chat adds only what is new; links removed since as gone come back, to be read
 again), `--dry-run` only counts, and `--remove` takes
 back what an import brought. Android and iPhone exports are read, with day-first or month-first
@@ -159,6 +163,7 @@ scripts/install-backup.sh   # a copy of coppermind every day, into [backup] dire
 scripts/import-whatsapp.sh <export.zip>  # brings the links of an exported WhatsApp chat into
                           # coppermind with their dates (stops the service, imports, starts it
                           # again); --dry-run counts, --remove takes them back
+                          # --files also sends the attached files to the Telegram chat
 scripts/install-service.sh  # runs it as a service of your user instead (Podman Quadlet and
                           # systemd): it starts at login, restarts if it fails; --remove removes it
 scripts/contract-test.sh  # the agent against the Worker's code in wrangler dev, with Node and

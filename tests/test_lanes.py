@@ -835,6 +835,25 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
                          ("nella pagina non c'è testo da leggere", "Torta di mele"))
         self.assertEqual(self.telegram.calls, [])  # né 🤷 né la richiesta di due parole: in chat non c'è nulla
 
+    async def test_a_file_the_bot_put_in_the_chat_is_read_and_sent_back_from_its_message_there(self):
+        manual = pdf(["Manuale del contatore", "Edizioni Luce"])
+        big = FakeBigFiles({9100: manual})  # il messaggio con cui il bot ha messo il file nella chat
+        p = self.with_claude(documents=Documents(), big_files=big)
+        self.claude.on("interpret", lambda m: interpretation(question=m["current"]["words"]))
+        self.claude.on("answer", lambda messages: tool("send_back", {"ids": [1]}) if len(messages) == 1 else "eccolo.")
+        self.memory.save(42, -7, 1_700_000_000, [Draft("document", title="manuale.pdf", media={
+            "file_id": "m", "file_unique_id": "M", "file_name": "manuale.pdf", "mime_type": "application/pdf",
+            "file_size": 30_000_000, "message_id": 9100})])  # da un'importazione, oltre i 20 MB
+        await self.start(p)
+        await self.until(lambda: self.items()[0].extraction == "complete")
+        self.assertEqual(big.downloads, [(42, 9100)])  # non dal riferimento dell'importazione, che non è un messaggio
+        self.assertIn("Edizioni Luce", self.items()[0].content)
+        self.assertEqual(self.reactions(), [])  # letto in silenzio, come ogni elemento importato
+        self.record(p, update(1, "mandami il manuale del contatore"))
+        await self.until(lambda: self.state(1) == "done")
+        copy = self.telegram.ok_calls("copyMessage")[-1][1]
+        self.assertEqual((copy["from_chat_id"], copy["message_id"]), (42, 9100))  # il file torna da dove sta
+
     async def test_what_was_imported_is_described_like_the_rest_and_never_asks_for_two_words(self):
         self.web.page("https://example.com/torta", ARTICLE)
         self.memory.save(42, -1, 1_700_000_000, [Draft("link", url="https://example.com/torta")])
