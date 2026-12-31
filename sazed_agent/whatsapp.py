@@ -34,7 +34,8 @@ HEAD = re.compile(r"^[\u200e\u200f]?\[?(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2}|\d{4
                   r"(?:[ \u202f]?([AaPp])\.?[Mm]\.?)?(?:\]| -) ")
 SENDER = re.compile(r"[\u200e\u200f]?([^:\n]{1,80}): ?")
 URL = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
-ATTACHED = re.compile(r"[\u200e\u200f]?(?:(\S[^\n]*?\.\w{2,5}) \((?:file allegato|file attached)\)"
+# un documento senza estensione si chiama "DOC-…-WA0001." e basta: il punto in fondo c'è sempre
+ATTACHED = re.compile(r"[\u200e\u200f]?(?:(\S[^\n]*?\.\w{0,5}) \((?:file allegato|file attached)\)"
                       r"|<(?:allegato|attached): ([^>\n]+)>)")
 OMITTED = re.compile(r"[\u200e\u200f]?(?:<Media omessi>|<Media omitted>|[^\n]{0,24}\b(?:omess[aoie]|omitted))$",
                      re.MULTILINE)

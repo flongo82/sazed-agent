@@ -51,6 +51,16 @@ class ParseTest(unittest.TestCase):
         self.assertEqual((deleted.deleted, deleted.words, omitted.omitted, omitted.words), (True, None, True, None))
         self.assertEqual(again.when, datetime.datetime(2022, 1, 5, 8, 0))
 
+    def test_a_document_without_an_extension_is_still_a_file_and_not_a_note(self):
+        got = parse("14/03/21, 09:05 - Ada: \u200eDOC-20210314-WA0008. (file allegato)\n"
+                    "14/03/21, 09:06 - Ada: \u200eDOC-20210314-WA0009. (file attached)\nil manuale\n"
+                    "14/03/21, 09:07 - Ada: Finito. (file allegato a parte)\n")
+        self.assertEqual([(m.file, m.words) for m in got],
+                         [("DOC-20210314-WA0008.", None), ("DOC-20210314-WA0009.", "il manuale"),
+                          (None, "Finito. (file allegato a parte)")])  # parole che gli somigliano restano parole
+        self.assertEqual([whatsapp._drafts(m) for m in got[:2]], [[], []])  # un file non si importa, né la sua didascalia
+        self.assertEqual([d.source for d in whatsapp._drafts(got[2])], ["note"])
+
     def test_an_iphone_export_reads_the_same_way(self):
         got = parse(IPHONE)
         self.assertEqual(senders(got), [("Bo", 2), ("Ada", 1), ("Appunti", 1)])
