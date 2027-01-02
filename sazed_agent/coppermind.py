@@ -591,6 +591,17 @@ class Coppermind:
                 self._gather(item_id, now)
         return done
 
+    def speakers(self, item_ids):
+        """I messaggi che dicono qualcosa di questi elementi (parole, luogo o giorno), come
+        (chat_id, message_id), dal più vecchio."""
+        item_ids = tuple(dict.fromkeys(item_ids))
+        rows = self.db.execute(
+            f"SELECT chat_id, message_id, MIN(sent_at) AS first FROM mentions"
+            f" WHERE item_id IN ({', '.join('?' * len(item_ids))})"
+            f" AND (words IS NOT NULL OR place IS NOT NULL OR day IS NOT NULL)"
+            f" GROUP BY chat_id, message_id ORDER BY first, message_id", item_ids)
+        return [(r["chat_id"], r["message_id"]) for r in rows]
+
     def relink(self, item_id, url):
         """Porta un link al suo indirizzo vero (dietro un link breve). False, e nulla cambia, se
         quell'indirizzo è già di un altro elemento."""

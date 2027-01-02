@@ -324,6 +324,19 @@ scripts/mtproto-probe.sh           # prova MTProto con il vero Telegram (agente 
   e `coppermind.py` si importano con la sola libreria standard: numpy solo dentro le funzioni dei
   significati. La copia del timer aspetta due minuti (`ExecStartPre`): dopo un risveglio l'agente
   deve prima ricollegarsi e salvare ciò che il Worker ha tenuto per lui.
+- Ciò che si manda insieme va insieme (2 gennaio 2027): foto, video o documenti scelti insieme
+  arrivano da Telegram come messaggi separati con lo stesso `media_group_id` (un album), e la
+  didascalia, o un commento in risposta, sta su uno solo. Ciò che le parole dicono di un file
+  dell'album (commento, luogo, giorno) vale per tutti i suoi file: lo allarga il codice
+  (`_together`, `_sent_with`), non Claude. Gli album si riconoscono dal registro (`Journal.album`,
+  dal messaggio com'è arrivato la prima volta), senza nulla di nuovo in coppermind, che di
+  Telegram conosce solo i riferimenti. Un file dell'album che arriva in coppermind dopo che degli
+  altri si è già parlato li raggiunge nella transazione del suo primo salvataggio (`_catch_up`: i
+  messaggi che ne parlano, `Coppermind.speakers`, lo ridicono dalla loro interpretazione), prima
+  che la lettura lo prenda: la sua scheda nasce con quelle parole, e sazed non ne chiede altre.
+  Ciò che le parole dicono proprio di un file vale più di ciò che gli arriva dall'album; un link
+  in una didascalia non è dell'album. `/dimentica` resta del singolo messaggio: dimenticato
+  quello con la didascalia, gli altri ne perdono le parole.
 - Le parole mandate insieme a un link o a un file (anche il titolo che il pulsante Condividi
   mette prima del link) sono un commento a quell'elemento, non una nota a sé. L'intenzione fra
   gli argomenti (da leggere, da provare, da comprare) viene solo dalle parole dell'utente: di

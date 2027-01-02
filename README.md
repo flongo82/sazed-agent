@@ -32,6 +32,12 @@ conversation and tells what the words are for: a note, a comment on something yo
 the same message, just before, or in a message you replied to), a question or a request. Words
 spoken in a voice message count like typed ones, so a question asked aloud gets its answer.
 
+**Keeps together what you send together.** Photos, videos or documents picked together reach
+the bot as separate messages (an album), and Telegram puts the caption, or a reply, on one of
+them only. sazed takes what you say of one as said of them all: the comment, and the place and
+day your words tell. So the words you wrote find every photo of the album, whichever one they
+were attached to and whenever the others arrived.
+
 **Reads the sources**, one at a time, in a lane of its own:
 
 - web pages: title, description, structured data (recipes with ingredients and steps) and

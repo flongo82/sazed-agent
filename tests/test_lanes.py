@@ -121,6 +121,13 @@ class FakeBigFiles:
         return len(self.files[message_id])
 
 
+def shot(update_id, album=None, **fields):
+    """Una foto di Ada; con album, mandata insieme alle altre che portano lo stesso segno."""
+    together = {"media_group_id": album} if album else {}
+    return update(update_id, photo=[{"file_id": f"p{update_id}", "file_unique_id": f"P{update_id}"}],
+                  **together, **fields)
+
+
 def tap(update_id, data, notice_id, chat=42):
     """Ada che tocca un pulsante sotto il messaggio notice_id del bot."""
     return {"update_id": update_id, "callback_query": {
@@ -246,6 +253,148 @@ class LanesTest(unittest.IsolatedAsyncioTestCase):
                                  caption_entities=url_entities(caption)))
         self.assertEqual([(i.source, i.note) for i in self.memory.of_message(42, 10)],
                          [("photo", "tramonto"), ("link", "tramonto")])
+
+    # --- ciò che si manda insieme va insieme ---
+
+    def notes(self):
+        return [i.note for i in self.items()]
+
+    async def test_the_caption_of_an_album_is_for_every_photo_sent_with_it(self):
+        await self.handle(shot(1, "viaggio", caption="la gita al lago"), shot(2, "viaggio"), shot(3, "viaggio"),
+                          shot(4), shot(5, "altro"))
+        self.assertEqual(self.notes(), ["la gita al lago"] * 3 + [None, None])
+        self.assertEqual(self.memory.search("gita").total, 3)  # così si ritrovano tutte
+        self.assertEqual(self.replies(), [])
+
+    async def test_the_caption_may_be_on_any_photo_of_the_album(self):
+        await self.handle(shot(1, "viaggio"), shot(2, "viaggio", caption="la gita al lago"), shot(3, "viaggio"))
+        self.assertEqual(self.notes(), ["la gita al lago"] * 3)
+
+    async def test_a_link_in_a_caption_is_not_of_the_album(self):
+        for n in (1, 2):
+            self.telegram.file(f"p{n}", b"\xff\xd8foto")
+        p = self.with_claude()
+        self.claude.on("describe", lambda m: fake_claude.description("photo", "Una barca", ["lago"]))
+
+        def meant(m):
+            if m["current"]["items"]:  # una didascalia è per i file del suo messaggio
+                return interpretation(comment=m["current"]["words"], comment_on=[i["id"] for i in m["current"]["items"]])
+            link = next(i["id"] for c in m["conversation"] for i in c["items"] if i.get("url"))
+            return interpretation(comment=m["current"]["words"], comment_on=[link])
+        self.claude.on("interpret", meant)
+        caption = "https://example.com/lago"
+        await self.handle(shot(1, "viaggio", caption=caption, caption_entities=url_entities(caption)),
+                          shot(2, "viaggio", caption="la barca"), update(3, "da rileggere"), processor=p)
+        self.assertEqual([(i.source, i.note) for i in self.items()],  # le parole dell'album non vanno al link,
+                         [("photo", "la barca"), ("link", "da rileggere"), ("photo", "la barca")])  # né le sue all'album
+
+    async def test_words_that_claude_ties_to_another_photo_of_the_album_are_for_their_own_too(self):
+        for n in (1, 2):
+            self.telegram.file(f"p{n}", b"\xff\xd8foto")
+        p = self.with_claude()
+        self.claude.on("describe", lambda m: fake_claude.description("photo", "Un taccuino", ["carte"]))
+        self.claude.on("interpret", lambda m: interpretation(
+            comment=m["current"]["words"], comment_on=[m["conversation"][0]["items"][0]["id"]]))
+        await self.handle(shot(1, "carte"), shot(2, "carte", caption="le carte della visita"), processor=p)
+        self.assertEqual(self.notes(), ["le carte della visita"] * 2)
+
+    async def test_each_photo_of_an_album_keeps_its_own_caption_first(self):
+        await self.handle(shot(1, "viaggio", caption="il molo"), shot(2, "viaggio", caption="la barca"))
+        self.assertEqual(self.notes(), ["il molo\nla barca", "la barca\nil molo"])
+
+    async def test_a_caption_alone_stays_on_its_photo(self):
+        await self.handle(shot(1, caption="il molo"), shot(2), shot(3, "viaggio"))
+        self.assertEqual(self.notes(), ["il molo", None, None])
+
+    async def test_an_album_follows_its_caption_when_it_changes(self):
+        await self.handle(shot(1, "viaggio", caption="la gita al lago"), shot(2, "viaggio"),
+                          shot(3, "viaggio", caption="la gita al mare", edited=True, message_id=10))
+        self.assertEqual(self.notes(), ["la gita al mare"] * 2)
+        await self.handle(shot(4, edited=True, message_id=10))  # senza più didascalia, e senza il segno dell'album
+        self.assertEqual(self.notes(), [None, None])
+
+    async def test_a_photo_of_an_album_forgotten_takes_its_words_away_from_the_others(self):
+        now = int(time.time())
+        p = await self.start()
+        await self.send(p, shot(1, "viaggio", caption="la gita al lago", date=now), shot(2, "viaggio", date=now))
+        asked = await self.ask_to_forget(p, 3, 10)
+        await self.send(p, tap(4, "forget:yes:10:30", asked))
+        self.assertEqual([(i.message_id, i.note) for i in self.items()], [(20, None)])
+
+    async def test_a_comment_in_reply_to_one_photo_of_an_album_is_for_all(self):
+        for n in (1, 2, 3):
+            self.telegram.file(f"p{n}", b"\xff\xd8foto")
+        p = self.with_claude(places=FakePlaces())
+        self.claude.on("describe", lambda m: fake_claude.description("photo", "Un taccuino", ["carte"]))
+
+        def first_photo(m):
+            return next(c for c in m["conversation"] if c["message"] == 10)["items"][0]["id"]
+        self.claude.on("interpret", lambda m: interpretation(
+            comment=m["current"]["words"], comment_on=[first_photo(m)],
+            taken=[(first_photo(m), "Siracusa", "2026-08-12")]))
+        await self.handle(shot(1, "carte"), shot(2, "carte"), shot(3),
+                          update(4, "la visita del 12 agosto a Siracusa", reply_to_message=replying(10)), processor=p)
+        await self.until(lambda: all(i.place for i in self.items()[:2]))
+        self.assertEqual(self.notes(), ["la visita del 12 agosto a Siracusa"] * 2 + [None])
+        for item in self.items()[:2]:
+            self.assertEqual((item.place, item.place_source, time.strftime("%Y-%m-%d", time.localtime(item.taken_at))),
+                             ("Siracusa, Sicilia, Italia", "words", "2026-08-12"))
+        self.assertEqual((self.items()[2].place, self.replies()), (None, []))
+
+    async def test_what_the_words_say_of_one_photo_of_an_album_stays_its_own(self):
+        p = self.with_claude(places=FakePlaces())
+        self.claude.on("describe", lambda m: fake_claude.description("photo", "Un taccuino", ["carte"]))
+        self.claude.on("interpret", lambda m: interpretation(
+            comment=m["current"]["words"], comment_on=[c["items"][0]["id"] for c in m["conversation"]],
+            taken=[(c["items"][0]["id"], place, None)
+                   for c, place in zip(m["conversation"], ("Siracusa", "Catania"))]))
+        for n in (1, 2, 3):
+            self.telegram.file(f"p{n}", b"\xff\xd8foto")
+        await self.handle(shot(1, "carte"), shot(2, "carte"), shot(3, "carte"),
+                          update(4, "la prima a Siracusa, la seconda a Catania"), processor=p)
+        await self.until(lambda: all(i.place for i in self.items()))
+        self.assertEqual([i.place.split(",")[0] for i in self.items()], ["Siracusa", "Catania", "Siracusa"])
+
+    async def test_a_photo_of_an_album_that_arrives_late_catches_up_with_what_was_said(self):
+        for n in (1, 2):
+            self.telegram.file(f"p{n}", b"\xff\xd8foto")
+        p = self.with_claude(places=FakePlaces())
+        self.claude.on("describe", lambda m: fake_claude.description("photo", None, useful=False))
+        self.claude.on("interpret", lambda m: interpretation(
+            comment=m["current"]["words"], comment_on=[m["conversation"][-1]["items"][0]["id"]],
+            taken=[(m["conversation"][-1]["items"][0]["id"], "Siracusa", None)]))
+        # il commento arriva ed è salvato prima che la seconda foto dell'album sia in coppermind
+        await self.handle(shot(1, "carte"), update(3, "le carte della visita", reply_to_message=replying(10)),
+                          processor=p)
+        # parole di un messaggio che il registro non ha: nessuno può ridirle, e non fermano nulla
+        self.memory.comment(42, 999, 1, "da fuori", [self.items()[0].id])
+        self.record(p, shot(2, "carte"))
+        await self.until(lambda: self.state(2) == "done" and all(i.extraction == "complete" for i in self.items()))
+        await self.until(lambda: all(i.place for i in self.items()), timeout=2)  # il luogo si cerca subito
+        self.assertEqual(self.notes(), ["da fuori\nle carte della visita", "le carte della visita"])
+        # la seconda foto non dice nulla, ma le parole c'erano già quando è stata guardata: sazed non ne chiede
+        self.assertEqual(self.claude.messages("describe")[-1]["note"], "le carte della visita")
+        self.assertEqual([prm["text"] for _, prm in self.telegram.ok_calls("sendMessage")
+                          if prm["reply_parameters"]["message_id"] == 20], [])
+
+    async def test_a_comment_being_rewritten_says_its_new_words_for_all_when_its_turn_comes(self):
+        for n in (1, 2):
+            self.telegram.file(f"p{n}", b"\xff\xd8foto")
+        p = self.with_claude()
+        self.claude.on("describe", lambda m: fake_claude.description("photo", "Un taccuino", ["carte"]))
+        self.claude.on("interpret", lambda m: interpretation(
+            comment=m["current"]["words"], comment_on=[m["conversation"][0]["items"][0]["id"]]))
+        await self.handle(shot(1, "carte"), update(3, "le carte", reply_to_message=replying(10)), processor=p)
+        rewritten = update(4, "le carte di ieri", edited=True, message_id=30, reply_to_message=replying(10))
+        self.journal.record(4, rewritten, lane_for(rewritten))
+        self.journal.postpone(4, 60, "più tardi")  # la modifica aspetta (un tentativo andato male)
+        self.record(p, shot(2, "carte"))  # e intanto arriva l'altra foto dell'album
+        await self.until(lambda: self.state(2) == "done")
+        self.assertEqual(self.notes(), ["le carte", None])  # la versione di prima non parla più, la nuova non ancora
+        self.journal.postpone(4, 0, "adesso")
+        p.notify()
+        await self.until(lambda: self.state(4) == "done")
+        self.assertEqual(self.notes(), ["le carte di ieri"] * 2)
 
     async def test_an_edited_message_updates_its_item_without_a_reply(self):
         replies = await self.handle(update(1, "riso carnaroli"), update(2, "riso venere", edited=True, message_id=10))

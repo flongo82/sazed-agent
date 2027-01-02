@@ -285,8 +285,11 @@ class Processor:
                 self.memory.save(entry.chat_id, entry.message_id, self._sent_at(entry, reading),
                                  self._drafts(reading, links), notes=False)  # la nota si sa dopo l'interpretazione
                 self.journal.set_links(entry.update_id, links)
+                placed = self._catch_up(entry)  # prima che la lettura li prenda: le parole già dette del loro album
                 self.journal.advance(entry.update_id, "read")
             self.wake["reading"].set()
+            if placed:
+                self.wake["places"].set()
             entry = self.journal.get(entry.update_id)
             if self._listening(entry):
                 log.info("elemento %s: le parole del vocale aspettano la trascrizione", entry.update_id)
@@ -305,20 +308,15 @@ class Processor:
         if self._superseded_entry(entry):  # arrivata mentre si interpretava: scrive lei
             return
         with self.journal.transaction():
-            drafts = [dataclasses.replace(d, note=meaning.comment if item.id in meaning.comment_on else None)
-                      for d, item in pairs]
+            on = self._together(meaning.comment_on)
+            drafts = [dataclasses.replace(d, note=meaning.comment if item.id in on else None) for d, item in pairs]
             if meaning.note:
                 d = meaning.description
                 described = {k: getattr(d, k) for k in ("kind", "title", "topics", "summary")} if d else {}
                 drafts.append(Draft("note", note=meaning.note, look_up=meaning.look_up and self.lookup is not None,
                                     **described))
             self.memory.save(entry.chat_id, entry.message_id, self._sent_at(entry, reading), drafts)
-            # anche senza commento: dopo una modifica, il commento che c'era non vale più
-            self.memory.comment(entry.chat_id, entry.message_id, self._sent_at(entry, reading), meaning.comment,
-                                [i for i in meaning.comment_on if i not in mine])
-            # dove e quando, come lo dice l'utente (R8); anche ciò che una modifica non dice più
-            placed = self.memory.told(entry.chat_id, entry.message_id, self._sent_at(entry, reading),
-                                      {item_id: (place, _noon(day)) for item_id, place, day in meaning.taken})
+            placed = self._say(entry, reading, meaning, mine)
             for item_id in meaning.read_in_full:  # la domanda che lo chiede aspetta la lettura
                 self.memory.read_in_full(item_id)
             self.journal.advance(entry.update_id, "saved")
@@ -339,6 +337,56 @@ class Processor:
             item = self.memory.get(int(item_id))
             if item is not None:
                 await self._tell_unknown(entry, item, reason)
+
+    # --- ciò che si manda insieme va insieme ---
+
+    def _say(self, entry, reading, meaning, mine):
+        """Ciò che le parole di un messaggio dicono di elementi che non porta (mine: quelli che
+        porta): il commento, e dove e quando. Di un elemento mandato in un album lo dicono di tutto
+        l'album. Restituisce gli elementi di cui è cambiato il luogo o il giorno."""
+        sent_at = self._sent_at(entry, reading)
+        # anche senza commento: dopo una modifica, il commento che c'era non vale più
+        self.memory.comment(entry.chat_id, entry.message_id, sent_at, meaning.comment,
+                            [i for i in self._together(meaning.comment_on) if i not in mine])
+        # dove e quando, come lo dice l'utente (R8); anche ciò che una modifica non dice più
+        taken = {item_id: (place, _noon(day)) for item_id, place, day in meaning.taken}
+        for item_id, said in list(taken.items()):
+            for other in self._sent_with(item_id):
+                taken.setdefault(other, said)  # ciò che le parole dicono proprio di lui vale di più
+        return self.memory.told(entry.chat_id, entry.message_id, sent_at, taken)
+
+    def _together(self, item_ids):
+        """Questi elementi e, dopo, quelli mandati insieme a ciascuno (un album): ciò che l'utente
+        dice di uno vale per tutti."""
+        ids = list(item_ids)
+        return list(dict.fromkeys(ids + [other for item_id in ids for other in self._sent_with(item_id)]))
+
+    def _sent_with(self, item_id):
+        """I file mandati insieme a questo, nello stesso album, che coppermind custodisce già (un
+        messaggio dell'album non ancora arrivato fin lì li raggiunge poi, con _catch_up)."""
+        item = self.memory.get(item_id)
+        if item is None or item.source not in FILES:  # un link in una didascalia non è dell'album
+            return []
+        return [other.id for e in self.journal.album(item.chat_id, item.message_id)
+                for _, other in self._pairs(e, intake.read(e.update))
+                if other.source in FILES and other.id != item_id]
+
+    def _catch_up(self, entry):
+        """I file di un messaggio appena custoditi raggiungono il loro album: ciò che altri messaggi
+        hanno già detto dei file mandati insieme a loro (la didascalia sta su uno solo, e gli altri
+        arrivano dopo; o un commento in risposta a uno di loro) vale anche per questi. Quei messaggi
+        lo ridicono, com'era nella loro interpretazione. True se c'è un luogo da cercare."""
+        reading = intake.read(entry.update)
+        with_them = [other for _, item in self._pairs(entry, reading) for other in self._sent_with(item.id)]
+        placed = False
+        for chat_id, message_id in self.memory.speakers(with_them):
+            said = self.journal.of_message(chat_id, message_id)
+            if said is None or not said.interpretation:
+                continue  # fuori dal registro, o modificato e non ancora capito: lo dirà lui, per tutti
+            words = intake.read(said.update)
+            placed |= bool(self._say(said, words, Interpretation.from_dict(said.interpretation),
+                                     {item.id for _, item in self._pairs(said, words)}))
+        return placed
 
     async def _resolve(self, reading):
         """Gli indirizzi veri dei link brevi. Se un rimando non si segue, il link resta com'è."""

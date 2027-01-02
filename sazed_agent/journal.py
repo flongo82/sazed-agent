@@ -81,6 +81,9 @@ LATEST = ("i.lane = 'acquisition' AND i.chat_id = ? AND i.message_id IS NOT NULL
           "SELECT update_id FROM inbox WHERE chat_id = i.chat_id AND message_id = i.message_id"
           " ORDER BY received_at DESC, update_id DESC LIMIT 1)")
 
+# L'album di cui un messaggio fa parte: Telegram dà lo stesso media_group_id ai file mandati insieme.
+ALBUM = "json_extract(payload, '$.message.media_group_id')"
+
 # Di un messaggio dimenticato restano solo questi campi: bastano a riconoscerlo e a salutare chi
 # l'ha scritto (nome e lingua) se il Sì va ripetuto. E queste colonne si svuotano.
 BARE = ("message_id", "date", "edit_date", "chat", "from")
@@ -209,6 +212,22 @@ class Journal:
             "SELECT * FROM inbox WHERE chat_id = ? AND message_id = ? ORDER BY received_at DESC LIMIT 1",
             (chat_id, message_id)).fetchone()
         return _entry(row) if row else None
+
+    def album(self, chat_id, message_id):
+        """I messaggi mandati insieme a questo, lui compreso (un album di Telegram: foto, video o
+        documenti scelti insieme arrivano come messaggi separati con lo stesso segno), ciascuno nel
+        suo ultimo ingresso e in ordine di numero; nessuno se è stato mandato da solo. Il segno
+        dell'album sta nel messaggio com'è arrivato la prima volta (una modifica può non ripeterlo);
+        uno dimenticato non ne fa più parte, perché di lui quel segno non resta."""
+        mark = self.db.execute(  # fra le versioni del messaggio, quella che lo porta
+            f"SELECT MAX({ALBUM}) FROM inbox WHERE chat_id = ? AND message_id = ? AND lane = 'acquisition'",
+            (chat_id, message_id)).fetchone()[0]
+        if mark is None:
+            return []
+        together = self.db.execute(
+            f"SELECT DISTINCT message_id FROM inbox WHERE chat_id = ? AND lane = 'acquisition' AND {ALBUM} = ?"
+            f" ORDER BY message_id", (chat_id, mark)).fetchall()
+        return [self.of_message(chat_id, r[0]) for r in together]
 
     def newer(self, entry):
         """True se dello stesso messaggio è arrivata una versione più recente (una modifica, che

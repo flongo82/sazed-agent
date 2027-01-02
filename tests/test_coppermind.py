@@ -158,6 +158,17 @@ class Saving(Base):
         self.assertEqual(self.memory.get(out.item.id).note, "da fare domenica")
         self.assertEqual(self.memory.comment(42, 13, 3, "nessuno", [999]), [])
 
+    def test_the_messages_that_say_something_of_an_item(self):
+        [first] = self.save(10, Draft("link", url="https://example.com/uno", note="il primo"), sent_at=100)
+        [second] = self.save(11, Draft("link", url="https://example.com/due"), sent_at=101)  # portato senza parole
+        [third] = self.save(12, Draft("link", url="https://example.com/tre"), sent_at=102)
+        self.memory.comment(42, 14, 150, "di tutti e due", [first.item.id, second.item.id])
+        self.memory.told(42, 13, 200, {second.item.id: ("Roma", None)})  # solo un luogo, detto dopo
+        self.assertEqual(self.memory.speakers([first.item.id]), [(42, 10), (42, 14)])
+        self.assertEqual(self.memory.speakers([second.item.id, first.item.id, second.item.id]),
+                         [(42, 10), (42, 14), (42, 13)])  # dal più vecchio, ciascuno una volta
+        self.assertEqual((self.memory.speakers([third.item.id]), self.memory.speakers([])), ([], []))
+
     def test_editing_a_message_keeps_the_words_of_the_others(self):
         [out] = self.save(10, Draft("link", url="https://example.com/c", note="originale"))
         self.memory.comment(42, 11, 1, "commento successivo", [out.item.id])

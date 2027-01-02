@@ -205,6 +205,26 @@ class JournalTest(unittest.TestCase):
         self.assertEqual(self.journal.of_message(42, 3).update_id, 2)
         self.assertIsNone(self.journal.of_message(42, 999))
 
+    def test_files_sent_together_are_one_album(self):
+        def photo(n, album=None, chat=42):
+            msg = dict(update(n, chat=chat)["message"], photo=[{"file_id": f"p{n}"}])
+            del msg["text"]
+            return {"update_id": n, "message": dict(msg, media_group_id=album) if album else msg}
+
+        def album(message_id, chat=42):
+            return [e.update_id for e in self.journal.album(chat, message_id)]
+        for n, (mark, chat) in enumerate([("a1", 42), ("a1", 42), (None, 42), ("a1", 7), ("a2", 42)], 1):
+            self.journal.record(n, photo(n, mark, chat), "acquisition")
+        self.assertEqual((album(2), album(3)), ([1, 2], [1, 2]))  # lui compreso, da chiunque si parta
+        self.assertEqual((album(4), album(6), album(99)), ([], [5], []))  # da sola; un album di una; mai arrivata
+        self.assertEqual(album(5, chat=7), [4])  # lo stesso segno in un'altra chat è un altro album
+        # una didascalia modificata: vale l'ultimo ingresso, anche se la modifica non ripete il segno
+        self.clock.now += 1
+        self.journal.record(6, {"update_id": 6, "edited_message": dict(photo(2)["message"], caption="x")}, "acquisition")
+        self.assertEqual((album(2), album(3)), ([1, 6], [1, 6]))
+        self.assertTrue(self.journal.forget(42, 3))  # dimenticato: non è più dell'album
+        self.assertEqual((album(2), album(3)), ([1], []))
+
     def test_a_forgotten_message_leaves_thread_and_balance_and_stays_closed(self):
         self.journal.record(1, update(1), "acquisition")
         self.journal.record(2, update(2, "per sbaglio"), "acquisition")
